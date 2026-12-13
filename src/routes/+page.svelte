@@ -3,7 +3,7 @@
 </script>
 
 <svelte:head>
-  <title>{t("app.name")} \u2014 {t("app.description")}</title>
+  <title>{t("app.name")} — {t("app.description")}</title>
   <meta
     name="description"
     content={t("app.metaDescription")}

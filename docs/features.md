@@ -1,6 +1,6 @@
 # Features
 
-Updainium is an open-source update manager for tracked applications. It is built with **Tauri v2 (Rust)** for the native backend and **Svelte 5 + SvelteKit + Vite + TypeScript** for the frontend. Project version: `2.0.0` (development candidate, GPL-3.0-only).
+Updainium is an open-source update manager for tracked applications. It is built with **Tauri v2 (Rust)** for the native backend and **Svelte 5 + SvelteKit + Vite + TypeScript** for the frontend. Development branch: v2.0.4 candidate (not published; GPL-3.0-only). The current release target is Windows x64 Portable.
 
 ## Release tracking
 
@@ -54,7 +54,7 @@ Provider definitions live in `src/lib/providers/` and are registered in `src/lib
 
 - **Explicit installation authority.** Direct downloads open the reviewed installer; native operations use structured manager arguments after explicit confirmation and verify the resulting inventory. Unattended updates remain off by default and require separate global and exact local per-app authorization for supported verified managed installations.
 - **Graceful update flow** — a confirmed manual update verifies the exact downloaded artifact before requesting supported graceful closure. Reopening requires the corresponding local consent and verified installed identity; unattended operations never force a running app to close.
-- **Self-update:** supported Windows portable builds can stage a verified replacement after confirmation. Other distributions use manual installers.
+- **Self-update:** supported Windows portable builds can stage a verified replacement after confirmation. Other distributions use manual replacement or their own installation lifecycle.
 - **Reopen downloaded installers** without re-downloading them.
 
 ## Uninstall
@@ -97,7 +97,7 @@ Command `uninstall_app` (`src-tauri/src/lib.rs`) dispatches to platform-specific
 
 ### Startup scripts
 
-- **`init.js`** executed when Updainium launches in the WebView context via `new Function`.
+- Legacy `init.js` is not executed automatically. Use the supported explicitly trusted plugin registration mechanism where appropriate.
 
 ### Command palette and keybindings
 
@@ -117,12 +117,12 @@ Command `uninstall_app` (`src-tauri/src/lib.rs`) dispatches to platform-specific
 
 - Updainium registers the `updainium://` scheme (`SCHEME` in `src-tauri/src/deep_link.rs`).
 - Validated actions in the native layer: `Open`, `Add`, `App`, `Apps`, `Refresh` (paths `/add`, `/refresh`, `/app`, `/apps`, `/add/...`; query params `url`, `id`, `json`).
-- A pending queue plus `take_pending_deep_links` command; the frontend consumes `deep-link://action` events. Ready for launcher and automation integrations.
+- A pending queue with ordered `peek_pending_deep_link` / `ack_pending_deep_link` commands; the frontend consumes `deep-link://action` wake events. Ready for launcher and automation integrations.
 
 ## Security notice
 
 > [!WARNING]
-> Themes, `init.js`, and plugins are trusted code. They run in the WebView with the same access as the application UI and are **not sandboxed**. Install only code you have reviewed.
+> Local plugins are explicitly trusted code and are **not sandboxed**. Legacy `init.js` is not automatically executed. CSS themes follow the separate appearance validation contract; remote themes are restricted to reviewed literal color palettes. Install only content you have reviewed.
 
 ## Project stance
 

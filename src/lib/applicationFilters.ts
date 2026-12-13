@@ -1,5 +1,6 @@
 import type { TrackedSource } from "./catalog.ts";
 import { isIgnored } from "./ignorePolicy.ts";
+import { evidenceTimestamp } from "./timestampEvidence.ts";
 
 export type ApplicationView = "all" | "ignored" | "active";
 export type ApplicationFilterName =
@@ -33,8 +34,6 @@ export type ApplicationFilterCriteria = {
   now?: unknown;
   favoritesSet?: unknown;
 };
-
-const INTEL_ARCHITECTURES = new Set(["x86", "x86_64"]);
 
 function normalizeView(value: unknown): ApplicationView {
   const text = String(value ?? "all").trim().toLowerCase();
@@ -131,24 +130,8 @@ export function isIntelOnlySource(
   source: TrackedSource | null | undefined,
 ): boolean {
   if (!source) return false;
-  if (
-    source.intelOnly === true ||
-    source.intel_only === true ||
-    source.isIntelOnly === true ||
-    source.intelCompatible === true ||
-    source.providesIntelBinaries === true ||
-    source.intel_compatible === true
-  ) {
-    return true;
-  }
-  const architecture = String(source.assetArchitecture ?? "").trim().toLowerCase();
-  if (INTEL_ARCHITECTURES.has(architecture)) return true;
-
-  const text = `${source.assetName ?? ""} ${source.repo ?? ""} ${source.appIdentifier ?? ""}`.toLowerCase();
-  const hasIntelHint = /intel|x86|amd64|x64|i386|i686/.test(text);
-  const hasArmHint = /arm|aarch|arm64|armv/.test(text);
-  if (hasIntelHint && !hasArmHint) return true;
-  return false;
+  const flags=[source.intelOnly,source.intel_only,source.isIntelOnly].filter(value=>value!==undefined);
+  return flags.length>0&&flags.every(value=>value===true);
 }
 
 export const isIntelOnly = isIntelOnlySource;
@@ -162,26 +145,10 @@ export function isDiscontinuedSource(
   source: TrackedSource | null | undefined,
 ): boolean {
   if (!source) return false;
-  if (
-    source.discontinued === true ||
-    source.archived === true ||
-    source.isDiscontinued === true ||
-    source.isArchived === true ||
-    source.discontinuedOrArchived === true ||
-    source.upstreamDiscontinued === true ||
-    source.upstreamArchived === true
-  ) {
-    return true;
-  }
-  const error = String(source.error ?? "").toLowerCase();
-  if (/archiv|discontinu|deprecated|unmaintained|no longer maintained/.test(error)) {
-    return true;
-  }
-  const metadata = `${source.releaseNotes ?? ""} ${source.version ?? ""}`.toLowerCase();
-  if (/discontinued|archived repository|repository has been archived/.test(metadata)) {
-    return true;
-  }
-  return false;
+  const archived=[source.archived,source.isArchived,source.upstreamArchived].filter(value=>value!==undefined);
+  const discontinued=[source.discontinued,source.isDiscontinued,source.upstreamDiscontinued].filter(value=>value!==undefined);
+  const confirmed=(flags:unknown[])=>flags.length>0&&flags.every(value=>value===true);
+  return confirmed(archived)||confirmed(discontinued)||(!archived.length&&!discontinued.length&&source.discontinuedOrArchived===true);
 }
 
 export const isDiscontinued = isDiscontinuedSource;
@@ -221,16 +188,6 @@ export function isRecentSource(
   }
   options = (options ?? {}) as { now?: unknown; recentDays?: number; recentThresholdMs?: number };
   if (!source) return false;
-  if (
-    source.recent === true ||
-    source.isRecent === true ||
-    source.recentlyAdded === true ||
-    source.recentlyUpdated === true ||
-    source.isRecentlyAdded === true ||
-    source.isRecentlyUpdated === true
-  ) {
-    return true;
-  }
   const thresholdMs =
     typeof options.recentThresholdMs === "number"
       ? options.recentThresholdMs
@@ -244,12 +201,11 @@ export function isRecentSource(
     source.lastUpdatedAt,
     source.lastUpdated,
     source.releaseDate,
-    source.checkedAt,
   ]
-    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
-    .map((value) => new Date(value).getTime())
-    .filter((value) => !Number.isNaN(value));
+    .map(evidenceTimestamp)
+    .filter((value):value is number=>value!==undefined);
 
+  if(!Number.isFinite(thresholdMs)||thresholdMs<0||!Number.isFinite(nowDate.getTime()))return false;
   return candidates.some((timestamp) => {
     const age = nowDate.getTime() - timestamp;
     return age >= 0 && age <= thresholdMs;

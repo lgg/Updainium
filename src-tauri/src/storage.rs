@@ -255,7 +255,9 @@ fn managed(row:&Value,budget:&mut Budget<'_>,verify_files:bool,seen:&mut Vec<Pat
                 else{
                     let mut sha=Sha256::new();let mut total=0u64;let mut buffer=[0u8;65536];
                     let result=(||->Result<(),String>{let mut file=crate::open_regular_file(&p.path)?;
-                        loop{budget.check()?;let n=file.read(&mut buffer).map_err(|e|e.to_string())?;if n==0{break;}total+=n as u64;budget.hashed+=n as u64;if total>meta.len()||budget.hashed>MAX_HASH_BYTES{return Err("Package changed during inspection.".into());}sha.update(&buffer[..n]);}Ok(())})();
+                        if !crate::regular_file_unchanged(&p.path,&file,&meta){return Err("Package changed during inspection.".into());}
+                        loop{budget.check()?;let n=file.read(&mut buffer).map_err(|e|e.to_string())?;if n==0{break;}total+=n as u64;budget.hashed+=n as u64;if total>meta.len()||budget.hashed>MAX_HASH_BYTES{return Err("Package changed during inspection.".into());}sha.update(&buffer[..n]);}
+                        if !p.path.parent().is_some_and(|parent|safe_dir(parent).is_ok())||!crate::regular_file_unchanged(&p.path,&file,&meta){return Err("Package changed during inspection.".into());}Ok(())})();
                     if result.is_ok()&&total==meta.len(){integrity.checked+=1;if format!("{:x}",sha.finalize())!=p.digest{integrity.modified+=1;}}else{integrity.complete=false;}
                 }
             }

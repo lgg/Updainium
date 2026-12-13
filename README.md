@@ -9,7 +9,7 @@ Updainium combines optional native package manager tracking, unified search, aut
 
 [![Windows verification](https://github.com/lgg/Updainium/actions/workflows/audit-candidate.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/audit-candidate.yml)
 
-**Release status:** This source tree targets 2.0.2. The download links point to the [latest published stable release](https://github.com/lgg/Updainium/releases/latest), which may precede the source version. [Previous successful Windows audit](https://github.com/lgg/Updainium/actions/runs/49057829073).
+**Source version:** v2.0.4. Download links always point to the [latest published stable release](https://github.com/lgg/Updainium/releases/latest), which may precede the source version. See [changes](CHANGELOG.md), [release verification](RELEASE.md) and [independent device acceptance](https://github.com/lgg/Updainium/issues/24).
 
 **Fork builds:** [Download Windows x64 Portable](https://github.com/lgg/Updainium/releases/latest/download/Updainium_x64_portable.zip) · [SHA256SUMS](https://github.com/lgg/Updainium/releases/latest/download/SHA256SUMS) · [Latest release](https://github.com/lgg/Updainium/releases/latest) · [CLI and deep links](docs/external-integration.md) · [Official website source and publication status](docs/website.md). The intended Pages address is https://lgg.github.io/Updainium/; updated publication is verified separately. CI artifacts are temporary test builds, not published releases. Do not mix upstream and fork executables or their portable package markers.
 
@@ -46,7 +46,7 @@ Top features:
 - <picture><source srcset="./static/features_icons/delete_24dp_FFFFFF_FILL0_wght400_GRAD0_opsz24.svg" media="(prefers-color-scheme: dark)" /><img src="./static/features_icons/delete_24dp_1F1F1F_FILL0_wght400_GRAD0_opsz24.svg" width="16" height="16" /></picture> **Uninstall support** for macOS apps, Windows uninstall entries, and Linux deb/rpm packages (after confirmation).
 - <picture><source srcset="./static/features_icons/search_24dp_FFFFFF_FILL0_wght400_GRAD0_opsz24.svg" media="(prefers-color-scheme: dark)" /><img src="./static/features_icons/search_24dp_1F1F1F_FILL0_wght400_GRAD0_opsz24.svg" width="16" height="16" /></picture> **Searchable app library** with repository icons, source details, release notes, and update state.
 - **JSON import/export and GitHub Gist backups** with credentials stored in the OS credential store (Keychain, Credential Manager, Secret Service).
-- <picture><source srcset="./static/features_icons/palette_24dp_FFFFFF_FILL0_wght400_GRAD0_opsz24.svg" media="(prefers-color-scheme: dark)" /><img src="./static/features_icons/palette_24dp_1F1F1F_FILL0_wght400_GRAD0_opsz24.svg" width="16" height="16" /></picture> **Custom themes** (`.css` files), injectable `styles.css`, startup `init.js`, command palette (`Cmd/Ctrl+Shift+P`), and customizable keybindings.
+- <picture><source srcset="./static/features_icons/palette_24dp_FFFFFF_FILL0_wght400_GRAD0_opsz24.svg" media="(prefers-color-scheme: dark)" /><img src="./static/features_icons/palette_24dp_1F1F1F_FILL0_wght400_GRAD0_opsz24.svg" width="16" height="16" /></picture> **Custom themes** (`.css` files), injectable `styles.css`, command palette (`Cmd/Ctrl+Shift+P`), and customizable keybindings.
 - <picture><source srcset="./static/features_icons/extension_24dp_FFFFFF_FILL0_wght400_GRAD0_opsz24.svg" media="(prefers-color-scheme: dark)" /><img src="./static/features_icons/extension_24dp_1F1F1F_FILL0_wght400_GRAD0_opsz24.svg" width="16" height="16" /></picture> **Local plugins** — add providers, commands, and keybindings via an `updainium.json` manifest or a single `.js` file.
 - <picture><source srcset="./static/features_icons/link_2_24dp_FFFFFF_FILL0_wght400_GRAD0_opsz24.svg" media="(prefers-color-scheme: dark)" /><img src="./static/features_icons/link_2_24dp_1F1F1F_FILL0_wght400_GRAD0_opsz24.svg" width="16" height="16" /></picture> **Deep-link entry point** via the `updainium://` scheme (`add`, `app`, `apps`, `refresh` actions).
 
@@ -87,6 +87,8 @@ We promise:
 - On some Linux setups, WebKitGTK's DMABUF renderer is disabled by default to avoid rendering artifacts.
 
 ## Screenshots
+
+Historical project screenshots; the current interface may differ.
 
 | <picture><source srcset="./static/1-dark.png" media="(prefers-color-scheme: dark)" /><img src="./static/1.png" alt="Apps page" /></picture> | <picture><source srcset="./static/2-dark.png" media="(prefers-color-scheme: dark)" /><img src="./static/2.png" alt="App detail page" /></picture> |
 | :---: | :---: |
@@ -139,7 +141,7 @@ Updainium is inspired by Obtainium and brings a similar source-based update appr
 <details>
 <summary>Does Updainium automatically install updates?</summary>
 
-No. Updainium does not force updates or install software without your approval. You remain in control of the download and installation process.
+Automatic installation is disabled by default. Eligible managed operations require explicit global and per-app consent and must satisfy the current local safety constraints. Ordinary installers retain their own lifecycle.
 
 </details>
 
@@ -153,7 +155,7 @@ Yes. Updainium is licensed under GPL-3.0. It does not require an account, subscr
 <details>
 <summary>Which operating systems does Updainium support?</summary>
 
-Updainium supports Windows, Linux, and macOS. Available installer formats depend on the operating system and the assets published by each software developer.
+The source includes Windows, Linux and macOS support. This fork currently publishes only the Windows x64 Portable ZIP; other platform builds require building from source and independent verification. Tracked application assets depend on their publisher.
 
 </details>
 
@@ -188,7 +190,7 @@ Public release pages are the default workflow. Private GitHub, GitLab and Gitea/
 <details>
 <summary>Where are my settings and backups stored?</summary>
 
-Settings live in the app configuration directory:
+The published portable Windows build stores settings in its adjacent `app-data` folder. System-installed/source builds normally use the app configuration directory:
 
 | System | Configuration directory |
 | --- | --- |
@@ -210,28 +212,28 @@ Download the [`SHA256SUMS`](https://github.com/lgg/Updainium/releases/latest/dow
 <details>
 <summary>Why does macOS warn about the app?</summary>
 
-The macOS build is ad-hoc signed but not notarized. Gatekeeper may show a warning on first launch. Use **System Settings → Privacy & Security → Open Anyway**, or build from source.
+This fork does not currently publish macOS builds. If you build from source, review your local signing and Gatekeeper configuration.
 
 </details>
 
 <details>
 <summary>Why does Windows SmartScreen warn?</summary>
 
-The Windows installers are not Authenticode-signed. SmartScreen may show a warning for a new or low-reputation publisher. Verify the SHA-256 checksum before choosing **More info → Run anyway**.
+The published Windows portable executables are not Authenticode-signed. SmartScreen may show a warning for a new or low-reputation publisher. Verify the SHA-256 checksum before choosing **More info → Run anyway**.
 
 </details>
 
 <details>
 <summary>Can Updainium update itself?</summary>
 
-Use **Track this portable Updainium** to track a portable build of this fork. Self-updates remain download-only until Updainium is fully closed; see the portable self-tracking section below.
+Use **Track this portable Updainium** to track a portable build of this fork. For an eligible official ZIP with a published checksum, review the verified replacement and restart; the external helper waits for the application to exit. Otherwise use the manual download-and-replace route. See portable self-tracking below.
 
 </details>
 
 <details>
 <summary>Does Updainium collect telemetry?</summary>
 
-No. There is no analytics endpoint, no account system, and no proprietary backend. Network requests are limited to release checks, downloads, and the optional GitHub backup features you enable.
+No. There is no analytics endpoint, no account system, and no proprietary backend. Network requests are limited to deliberate release/provider/catalog/theme operations, downloads and the optional integrations or scheduled checks you enable.
 
 </details>
 
@@ -289,6 +291,10 @@ If the catalog cannot be read or validated, automatic writes are blocked. Restor
 
 Current releases are Windows x64 Portable ZIP only. The single explicitly authorized release pipeline uses GitHub-hosted `windows-2022`, exact merged-tree verification and publication without rebuilding. Linux and macOS binaries are deferred; no additional platform builds are enabled. See [release procedure](RELEASE.md).
 
-For repositories with platform-specific release tags, the GitHub release check searches the latest 100 releases in the selected channel and chooses the newest one that contains a compatible asset. For example, [Leaf](https://github.com/lgg/leaf/releases) uses Windows and Linux release candidates; select Pre-release and the Windows portable ZIP. Stable mode never silently switches to preview releases.
+For repositories with platform-specific release tags, the built-in provider release check searches up to five bounded pages (up to 500 releases), then selects the newest eligible release with a compatible asset. An incomplete search is reported explicitly rather than as proof that no update exists. For example, [Leaf](https://github.com/lgg/leaf/releases) uses Windows and Linux release candidates; select Pre-release and the Windows portable ZIP. Stable mode never silently switches to preview releases.
 
 Installed applications expose a separate Open action. On Windows, managed portable applications are checked by executable path: an existing visible window is restored and focused when Windows permits it; an already running background-only application is not started again. Release errors are shown in the detail view rather than looking like an unchecked repository.
+
+## Licenses and source
+
+Export embedded license notices without network access from Settings → Licenses and source or `updainium-cli.exe --licenses`. See [third-party provenance](third-party/README.md).

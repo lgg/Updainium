@@ -16,6 +16,8 @@ mod backup;
 mod cache_permissions;
 mod download_control;
 mod download_budget;
+#[cfg(any(windows,test))]
+mod binary_review;
 mod request_registry;
 mod shutdown_gate;
 use download_control::{transfer_ready,controlled_digest,reviewed_digest,DigestReview,open_partial,backoff_delay,is_strong_etag,parse_resume_range};
@@ -36,10 +38,14 @@ mod version_semantics;
 mod release_native;
 pub mod package_managers;
 mod github;
+mod credential_revocation;
 mod gist_git;
 mod process;
 mod portable;
 mod installer_location;
+mod ordinary_process;
+mod distribution_notices;
+pub use distribution_notices::notices as license_notices;
 mod installation_link;
 mod installed_inventory;
 mod tracked_authority;
@@ -122,9 +128,14 @@ struct DownloadControl {
 #[derive(Default)]
 struct DownloadsState {
     downloads: Mutex<HashMap<String, DownloadControl>>,
-    transfer: Mutex<()>,
+    transfer: Arc<Mutex<()>>,
 }
 
+// IPC cancellation never releases the worker-owned cache/mutation lease.
+struct TransferWaiter{cancelled:Arc<AtomicBool>,settled:bool}
+impl Drop for TransferWaiter{
+    fn drop(&mut self){if !self.settled{self.cancelled.store(true,Ordering::SeqCst);}}
+}
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct DownloadMeta {
@@ -461,6 +472,11 @@ pub fn run() {
             package_managers::pending_package_action,
             package_managers::acknowledge_package_action,
             package_managers::finish_verified_package_action,
+            review_direct_uninstall,
+            shared_catalog::handoff_catalog_notification,
+            ordinary_process::pending_ordinary_action,
+            ordinary_process::acknowledge_ordinary_action,
+            distribution_notices::export_distribution_notices,
             package_managers::extension::package_adapter_preview,
             package_managers::extension::package_adapter_register,
             package_managers::extension::package_adapter_list,
@@ -1119,8 +1135,9 @@ async fn recover_settings(app: tauri::AppHandle, content: String,expected_revisi
 }
 
 #[tauri::command]
-async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>,restoring_backup:Option<bool>) -> Result<String, String> {
+async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>,restoring_backup:Option<bool>,catalog_review:Option<shared_catalog::CatalogCommitReview>) -> Result<String, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let catalog_guard=match catalog_review{Some(review)=>Some(shared_catalog::guard_catalog_commit(&app,review).await?),None=>None};
     tauri::async_runtime::spawn_blocking(move || {
         let _admission=admit_gui_mutation(&app)?;
         let state=app.state::<DownloadsState>();
@@ -1128,7 +1145,9 @@ async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_r
         let _transaction=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
         if restoring_backup==Some(true){package_managers::require_native_idle(&dir)?;}
         external_store::require_revision(&dir,&expected_revision)?;
-        let result=appearance::with_appearance_checked(&dir,appearance,&expected_revision,&content,||external_store::write_settings_checked(&dir,&content,&expected_revision));
+        if let Some(guard)=&catalog_guard{guard.prepare(&dir,&content)?;}
+        let commit=||appearance::with_appearance_checked(&dir,appearance,&expected_revision,&content,||external_store::write_settings_checked(&dir,&content,&expected_revision));
+        let result=match &catalog_guard{Some(guard)=>guard.commit(commit),None=>commit()};
         if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}
         result
     })
@@ -1144,7 +1163,7 @@ struct WindowLifecycle{
     exit_update:std::sync::Mutex<Option<(u64,self_update::PreparedExit)>>,
 }
 
-pub(crate) fn admit_gui_mutation(app:&tauri::AppHandle)->Result<shutdown_gate::MutationLease,String>{
+pub(crate) fn admit_gui_mutation<R:tauri::Runtime>(app:&tauri::AppHandle<R>)->Result<shutdown_gate::MutationLease,String>{
     app.state::<WindowLifecycle>().mutations.admit()
 }
 
@@ -1158,9 +1177,13 @@ fn safe_appearance_enabled(app:tauri::AppHandle)->bool{
 }
 
 #[tauri::command]
-fn set_tray_update_status(app:tauri::AppHandle,count:usize)->Result<(),String>{
+fn set_tray_update_status(app:tauri::AppHandle,count:usize,complete:Option<bool>)->Result<(),String>{
     let Some(status)=app.try_state::<TrayStatusItem>() else{return Ok(());};
-    let text=match count{0=>"Everything is up to date".to_string(),1=>"1 update available".to_string(),n=>format!("{n} updates available")};
+    let text=match (count,complete==Some(true)){
+        (0,true)=>"Everything is up to date".to_string(),(0,false)=>"No confirmed updates (check incomplete)".to_string(),
+        (1,true)=>"1 update available".to_string(),(1,false)=>"1 update confirmed (check incomplete)".to_string(),
+        (n,true)=>format!("{n} updates available"),(n,false)=>format!("{n} updates confirmed (check incomplete)"),
+    };
     status.0.set_text(text).map_err(|e|e.to_string())
 }
 
@@ -1220,9 +1243,15 @@ async fn fetch_release_metadata(
     token_state: tauri::State<'_, github::ApiTokenState>,
     cache: tauri::State<'_, provider_http::PageCache>,
     request_id:Option<String>,requests:tauri::State<'_,provider_http::MetadataRequests>,
+    complete_release_list:Option<bool>,
 ) -> Result<serde_json::Value, String> {
-    requests.run(request_id,provider_http::fetch_page(&cache, &token_state, api_urls, provider_http::Mode::PublicTracking,private_access))
-        .await.map(|page| page.payload)
+    requests.run(request_id,async{
+        let page=if complete_release_list==Some(true){
+            provider_http::fetch_release_list(&cache,&token_state,api_urls,provider_http::Mode::PublicTracking,private_access).await?
+        }else{provider_http::fetch_page(&cache,&token_state,api_urls,provider_http::Mode::PublicTracking,private_access).await?};
+        if complete_release_list==Some(true)&&page.has_next!=Some(false){return Err("Release search is incomplete after the page limit. Review exact releases in history.".into());}
+        Ok(page.payload)
+    }).await
 }
 
 #[tauri::command]
@@ -1250,9 +1279,13 @@ fn get_platform() -> Platform {
     }
 }
 
+fn native_observation_workers()->&'static request_registry::BlockingWorkerBudget{
+    static BUDGET:std::sync::OnceLock<request_registry::BlockingWorkerBudget>=std::sync::OnceLock::new();
+    BUDGET.get_or_init(||request_registry::BlockingWorkerBudget::new(4))
+}
 #[tauri::command]
 async fn identify_installed_app_identifier(app_name:String)->Result<Option<String>,String>{
-    tauri::async_runtime::spawn_blocking(move||{
+    native_observation_workers().run(std::time::Duration::from_secs(30),move||{
         if app_name.len()>256||app_name.chars().any(char::is_control)||normalized_app_name(&app_name).is_empty(){return Err("Enter a valid repository name to identify the installed app.".into());}
         #[cfg(any(windows,target_os="macos"))]
         {return installed_inventory::suggest_by_name(&app_name);}
@@ -1260,12 +1293,12 @@ async fn identify_installed_app_identifier(app_name:String)->Result<Option<Strin
         {return direct_linux::suggest_by_name(&app_name);}
         #[allow(unreachable_code)]
         Err("Installed app identification is unavailable on this platform.".into())
-    }).await.map_err(|_|"Native identification worker failed.".to_owned())?
+    }).await
 }
 
 #[tauri::command]
 async fn identify_app_identifier_from_path(path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move||identify_app_identifier_from_path_inner(path)).await.map_err(|_|"Native identification worker failed.".to_owned())?
+    native_observation_workers().run(std::time::Duration::from_secs(30),move||identify_app_identifier_from_path_inner(path)).await
 }
 fn identify_app_identifier_from_path_inner(path:String)->Result<String,String>{
     let path = std::path::Path::new(&path);
@@ -1313,14 +1346,14 @@ fn identify_linux_app_identifier_from_path(path:&Path)->Result<String,String>{di
 
 #[tauri::command]
 async fn get_installed_app_version(identifier: String, expected_scope: Option<String>, expected_manager: Option<String>) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move||{
+    native_observation_workers().run(std::time::Duration::from_secs(30),move||{
         if let Some(manager)=expected_manager.as_deref(){
             if manager!="dnf"||expected_scope.as_deref()!=Some("system"){return Err("Unsupported scoped RPM migration request.".into());}
             #[cfg(target_os="linux")] {return direct_linux::rpm_migration_version(&identifier);}
             #[cfg(not(target_os="linux"))] {return Err("RPM migration is unavailable on this operating system.".into());}
         }
         get_installed_app_version_inner(identifier,expected_scope)
-    }).await.map_err(|_|"Native version worker failed.".to_owned())?
+    }).await
 }
 fn get_installed_app_version_inner(identifier:String,expected_scope:Option<String>)->Result<Option<String>,String>{
     validate_identifier(&identifier)?;
@@ -1354,41 +1387,74 @@ pub(crate) fn validate_identifier(identifier: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn current_direct_review(config:&Path,source_id:&str,source_url:&str,identifier:&str,version:&str)->Result<(),String>{
+    let raw=external_store::read_settings(config)?.ok_or("Catalog unavailable.")?;
+    let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+    tracked_authority::reviewed_direct_uninstall(&root,source_id,source_url,identifier,version)
+}
 #[tauri::command]
-async fn uninstall_app(app:tauri::AppHandle,identifier: String) -> Result<(), String> {
+async fn review_direct_uninstall(app:tauri::AppHandle,identifier:String,source_id:String,source_url:String,expected_version:String)->Result<String,String>{
     validate_identifier(&identifier)?;
-    tauri::async_runtime::spawn_blocking(move||{
+    let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+    native_observation_workers().run(Duration::from_secs(45),move||{
+        package_managers::require_native_idle(&config)?;
+        current_direct_review(&config,&source_id,&source_url,&identifier,&expected_version)?;
+        let (_,_,review)=uninstall_app_plan(&identifier,&expected_version)?;
+        current_direct_review(&config,&source_id,&source_url,&identifier,&expected_version)?;
+        Ok(review)
+    }).await
+}
+#[tauri::command]
+async fn uninstall_app(app:tauri::AppHandle,identifier:String,source_id:String,source_url:String,expected_version:String,review_fingerprint:String)->Result<(),String>{
+    validate_identifier(&identifier)?;
+    let cancelled=Arc::new(AtomicBool::new(false));
+    let _cancel_on_drop=request_registry::CancelOnDrop(cancelled.clone());
+    let worker=tauri::async_runtime::spawn_blocking(move||{
         let _admission=admit_gui_mutation(&app)?;
         let state=app.state::<DownloadsState>();
-        let _transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
+        let transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
+        let _operation=ordinary_process::admit()?;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
         package_managers::require_native_idle(&config)?;
-        let raw=external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
-        let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
-        tracked_authority::direct_identifier(&root,&identifier)?;
-        uninstall_app_inner(&identifier)
-    }).await.map_err(|_|"Native uninstall worker failed; refresh installation state.".to_owned())?
+        current_direct_review(&config,&source_id,&source_url,&identifier,&expected_version)?;
+        let (command,msi,observed)=uninstall_app_plan(&identifier,&expected_version)?;
+        tracked_authority::require_review_fingerprint(&observed,&review_fingerprint)?;
+        // Expensive native observation is outside the catalog transaction. The
+        // actual catalog binding and durable launch intent are checked together.
+        let settings=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
+        current_direct_review(&config,&source_id,&source_url,&identifier,&expected_version)?;
+        let owned=ordinary_process::spawn(&config,&source_id,"uninstall",&expected_version,command,&cancelled)?;
+        drop(settings);
+        // Uninstallers do not consume the installer cache. The durable journal
+        // and worker-owned mutation lease still exclude conflicting mutations.
+        drop(transfer);
+        let (status,token)=owned.wait(&config)?;
+        if !status.success()&&!(msi&&matches!(status.code(),Some(1641|3010))){
+            return Err("The native uninstaller exited without success. Review the installed state in Downloads and operations.".into());
+        }
+        let removed={
+            #[cfg(target_os="macos")] {installed_macos_version(&identifier)?}
+            #[cfg(windows)] {installed_windows_version(&identifier,None)?}
+            #[cfg(target_os="linux")] {installed_linux_version(&identifier,false)?}
+            #[cfg(not(any(windows,target_os="macos",target_os="linux")))] {Some(expected_version.clone())}
+        };
+        if removed.is_some(){return Err("Uninstaller exited, but removal could not be verified. Review the pending operation.".into());}
+        let _settings=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
+        ordinary_process::clear(&config,&token)?;
+        Ok(())
+    });
+    match tokio::time::timeout(Duration::from_secs(120),worker).await{
+        Ok(result)=>result.map_err(|_|"Native uninstall worker failed; refresh installation state.".to_owned())?,
+        Err(_)=>Err("Uninstall observation timed out. The original process, if started, remains supervised. Review Downloads and operations before retrying.".into())
+    }
 }
-fn uninstall_app_inner(identifier:&str)->Result<(),String>{
-
-    #[cfg(target_os = "macos")]
-    {
-        return direct_macos::uninstall(identifier);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        return direct_windows::uninstall(identifier);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        return uninstall_linux_app(identifier);
-    }
+fn uninstall_app_plan(identifier:&str,expected_version:&str)->Result<(Command,bool,String),String>{
+    #[cfg(target_os="macos")] {return direct_macos::uninstall_plan(identifier,expected_version);}
+    #[cfg(windows)] {return direct_windows::uninstall_plan(identifier,expected_version);}
+    #[cfg(target_os="linux")] {return direct_linux::uninstall_plan(identifier,expected_version);}
     #[allow(unreachable_code)]
     Err("Uninstalling apps is not supported on this operating system.".into())
 }
-
-#[cfg(target_os = "linux")]
-fn uninstall_linux_app(identifier:&str)->Result<(),String>{direct_linux::uninstall(identifier)}
 
 #[cfg(target_os = "macos")]
 fn installed_macos_version(identifier:&str)->Result<Option<String>,String>{direct_macos::version(identifier)}
@@ -1490,6 +1556,25 @@ fn open_regular_file(path: &Path) -> Result<fs::File, String> {
     Ok(file)
 }
 
+/// Compare the opened regular file with both its original metadata and current
+/// path. Windows handles from open_regular_file deny concurrent writes/deletes.
+fn same_regular_file_metadata(a:&fs::Metadata,b:&fs::Metadata)->bool{
+    if !a.is_file()||!b.is_file()||a.file_type().is_symlink()||b.file_type().is_symlink()||
+        a.len()!=b.len()||a.modified().ok().zip(b.modified().ok()).is_none_or(|(a,b)|a!=b){return false;}
+    #[cfg(unix)]{
+        use std::os::unix::fs::MetadataExt;
+        if a.dev()!=b.dev()||a.ino()!=b.ino()||a.mode()!=b.mode()||a.ctime()!=b.ctime()||a.ctime_nsec()!=b.ctime_nsec(){return false;}
+    }
+    #[cfg(windows)]{
+        use std::os::windows::fs::MetadataExt;
+        if a.file_attributes()&0x400!=0||b.file_attributes()&0x400!=0||a.creation_time()!=b.creation_time()||a.last_write_time()!=b.last_write_time()||a.file_attributes()!=b.file_attributes(){return false;}
+    }
+    true
+}
+fn regular_file_unchanged(path:&Path,file:&fs::File,before:&fs::Metadata)->bool{
+    file.metadata().is_ok_and(|after|same_regular_file_metadata(before,&after))&&
+        fs::symlink_metadata(path).is_ok_and(|current|same_regular_file_metadata(before,&current))
+}
 fn digest_reader(reader: &mut impl Read) -> Result<String, String> {
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 65536];
@@ -1510,13 +1595,17 @@ const PREFETCH_CACHE_LIMIT:u64=1024*1024*1024;
 fn prefetch_deadline(deadline:std::time::Instant)->Result<(),String>{
     if std::time::Instant::now()>=deadline{return Err("Automatic download deadline exceeded.".into());}Ok(())
 }
+#[cfg(test)]
 fn review_prefetch_cache(directory:&Path,name:&str,expected:&str,deadline:std::time::Instant)->Result<(Option<DigestReview>,u64),String>{
-    prefetch_deadline(deadline)?;
+    review_prefetch_cache_controlled(directory,name,expected,&||prefetch_deadline(deadline))
+}
+fn review_prefetch_cache_controlled(directory:&Path,name:&str,expected:&str,check:&impl Fn()->Result<(),String>)->Result<(Option<DigestReview>,u64),String>{
+    check()?;
     cache_permissions::validate_directory(directory)?;
     let path=directory.join(name);
     match fs::symlink_metadata(&path){
         Ok(_)=>{
-            let review=reviewed_digest(&path,None,Some(PREFETCH_ASSET_LIMIT),||prefetch_deadline(deadline))?;
+            let review=reviewed_digest(&path,None,Some(PREFETCH_ASSET_LIMIT),check)?;
             if review.digest==expected{return Ok((Some(review),0));}
         }
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
@@ -1524,10 +1613,12 @@ fn review_prefetch_cache(directory:&Path,name:&str,expected:&str,deadline:std::t
     }
     let mut used=0u64;
     for (index,entry) in fs::read_dir(directory).map_err(|e|e.to_string())?.enumerate(){
-        prefetch_deadline(deadline)?;
+        check()?;
         if index>=100_000{return Err("Automatic download cache inventory exceeds limit.".into());}
         let entry=entry.map_err(|e|e.to_string())?;
         let meta=fs::symlink_metadata(entry.path()).map_err(|e|e.to_string())?;
+        if meta.file_type().is_symlink(){return Err("Automatic cache contains an unsafe link.".into());}
+        #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return Err("Automatic cache contains a reparse point.".into());}}
         if meta.is_file(){used=used.saturating_add(meta.len());}
         if used>=PREFETCH_CACHE_LIMIT{return Ok((None,0));}
     }
@@ -1536,15 +1627,43 @@ fn review_prefetch_cache(directory:&Path,name:&str,expected:&str,deadline:std::t
 
 #[tauri::command]
 async fn prefetch_release_asset(app: tauri::AppHandle, url: String, file_name: String, expected_sha256: String, source_id: String, private_access: Option<private_provider::PrivateAccess>) -> Result<DownloadedAsset, String> {
-    let _admission=crate::admit_gui_mutation(&app)?;
-    let state = app.state::<DownloadsState>();
-    let _transfer = state.transfer.try_lock().map_err(|_| "Another download is active.")?;
-    let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-    let raw=external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
-    let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
-    let access=authorize_prefetch(&root,&source_id,&url,&file_name,&expected_sha256,private_access.as_ref(),external_store::now_ms())?;
-    let directory=cache_directory(&app)?;
-    prefetch_verified(&directory,app.state::<github::ApiTokenState>().inner(),url,file_name,expected_sha256,source_id,access).await
+    let admission=crate::admit_gui_mutation(&app)?;
+    let transfer=app.state::<DownloadsState>().transfer.clone().try_lock_owned().map_err(|_|"Another download is active.")?;
+    let cancelled=Arc::new(AtomicBool::new(false));
+    let mut waiter=TransferWaiter{cancelled:cancelled.clone(),settled:false};
+    let started=std::time::Instant::now();
+    let runtime=tokio::runtime::Handle::current();
+    let result=tauri::async_runtime::spawn_blocking(move||{
+        let _admission=admission;let _transfer=transfer;
+        runtime.block_on(async{
+            let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+            let raw=external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+            let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+            let access=authorize_prefetch(&root,&source_id,&url,&file_name,&expected_sha256,private_access.as_ref(),external_store::now_ms())?;
+            let deadline=started+download_budget::configured_limit(&root,true);
+            let directory=cache_directory(&app)?;
+            let check=||{
+                if cancelled.load(Ordering::SeqCst){return Err("Automatic download cancelled.".into());}
+                prefetch_deadline(deadline)
+            };
+            let commit_check=||->Result<(),String>{
+                check()?;
+                let raw=external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+                let current:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+                authorize_prefetch(&current,&source_id,&url,&file_name,&expected_sha256,private_access.as_ref(),external_store::now_ms())?;
+                check()
+            };
+            let watch=async{loop{if let Err(error)=check(){break Err(error);}tokio::time::sleep(Duration::from_millis(100)).await;}};
+            // The future is polled on this blocking worker. Synchronous writes,
+            // flush, checkpoint and commit cannot outlive its ownership.
+            tokio::select!{
+                result=prefetch_verified_inner(&directory,app.state::<github::ApiTokenState>().inner(),url.clone(),file_name.clone(),expected_sha256.clone(),source_id.clone(),access,&check,&commit_check)=>result,
+                result=watch=>result
+            }
+        })
+    }).await;
+    waiter.settled=true;
+    result.map_err(|_|"Automatic download worker failed.")?
 }
 
 /// Background transfer authorization is derived from the durable catalog, not
@@ -1589,11 +1708,8 @@ struct PrefetchTemporary {path:std::path::PathBuf,owned:bool}
 impl Drop for PrefetchTemporary{
     fn drop(&mut self){if self.owned{let _=fs::remove_file(&self.path);}}
 }
-async fn prefetch_verified(directory:&Path,tokens:&github::ApiTokenState,url:String,file_name:String,expected_sha256:String,source_id:String,private_access:Option<private_provider::PrivateAccess>)->Result<DownloadedAsset,String>{
-    let deadline=std::time::Instant::now()+Duration::from_secs(180);
-    tokio::time::timeout(Duration::from_secs(180),prefetch_verified_inner(directory,tokens,url,file_name,expected_sha256,source_id,private_access,deadline)).await.map_err(|_|"Automatic download deadline exceeded.")?
-}
-async fn prefetch_verified_inner(directory:&Path,tokens:&github::ApiTokenState,url:String,file_name:String,expected_sha256:String,source_id:String,private_access:Option<private_provider::PrivateAccess>,deadline:std::time::Instant)->Result<DownloadedAsset,String>{
+async fn prefetch_verified_inner(directory:&Path,tokens:&github::ApiTokenState,url:String,file_name:String,expected_sha256:String,source_id:String,private_access:Option<private_provider::PrivateAccess>,check:&impl Fn()->Result<(),String>,commit_check:&impl Fn()->Result<(),String>)->Result<DownloadedAsset,String>{
+    check()?;
     cache_permissions::validate_directory(directory)?;
     let parsed = parse_https_url(&url, "The download must come from an HTTPS source.")?;
     let private_scope=private_access.as_ref().map(private_provider::Scope::from_access).transpose()?;
@@ -1612,11 +1728,10 @@ async fn prefetch_verified_inner(directory:&Path,tokens:&github::ApiTokenState,u
     // A previous process may have crashed. This exact key is exclusively
     // reserved by the catalog/transfer lock; never delete other partials.
     if temporary.exists(){fs::remove_file(&temporary).map_err(|e|e.to_string())?;}
-    let (review_dir,review_name,review_expected)=(directory.to_path_buf(),name.clone(),digest.clone());
-    // Read-only worker; a dropped future cannot publish or change the cache.
-    let (cached,limit)=tauri::async_runtime::spawn_blocking(move||review_prefetch_cache(&review_dir,&review_name,&review_expected,deadline)).await.map_err(|_|"Automatic cache review worker failed.")??;
-    prefetch_deadline(deadline)?;
+    let (cached,limit)=review_prefetch_cache_controlled(directory,&name,&digest,check)?;
+    check()?;
     if let Some(review)=cached{
+        commit_check()?;
         review.recheck(&destination)?;
         ensure_verified_cache_binding(directory,&name,Some(&source_id),&digest)?;
         return Ok(DownloadedAsset{path:destination.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:digest,verified:true});
@@ -1628,6 +1743,8 @@ async fn prefetch_verified_inner(directory:&Path,tokens:&github::ApiTokenState,u
     if response.status()!=reqwest::StatusCode::OK{return Err("Automatic download requires a complete response.".into());}
     let expected_len=response.content_length();
     if expected_len.is_some_and(|size|size>limit){return Err("Automatic download exceeds the cache budget.".into());}
+    download_budget::check_space(directory,expected_len.unwrap_or(1))?;
+    check()?;
     let mut cleanup=PrefetchTemporary{path:temporary,owned:false};
     let mut options=fs::OpenOptions::new();
     options.create_new(true).write(true);
@@ -1637,24 +1754,26 @@ async fn prefetch_verified_inner(directory:&Path,tokens:&github::ApiTokenState,u
     let mut hash=Sha256::new();
     let mut size=0u64;
     while let Some(chunk)=response.chunk().await.map_err(|e|e.without_url().to_string())?{
-        prefetch_deadline(deadline)?;
+        check()?;
         size=size.checked_add(chunk.len() as u64).ok_or("Download size overflow.")?;
         if size>limit||expected_len.is_some_and(|len|size>len){return Err("Automatic download exceeds the reviewed size.".into());}
+        download_budget::check_space(directory,chunk.len() as u64)?;
         file.write_all(&chunk).map_err(|e|e.to_string())?;
         hash.update(&chunk);
     }
     if expected_len.is_some_and(|len|size!=len)||format!("{:x}",hash.finalize())!=digest{return Err("Automatic download failed published SHA-256 or length verification.".into());}
-    prefetch_deadline(deadline)?;
+    check()?;
     file.sync_all().map_err(|e|e.to_string())?;
     drop(file);
-    let review_path=cleanup.path.clone();
-    let review=tauri::async_runtime::spawn_blocking(move||reviewed_digest(&review_path,Some(size),Some(limit),||prefetch_deadline(deadline))).await.map_err(|_|"Automatic verification worker failed.")??;
-    prefetch_deadline(deadline)?;
+    let review=reviewed_digest(&cleanup.path,Some(size),Some(limit),check)?;
+    check()?;
     if review.digest!=digest{return Err("Automatic download changed before publication.".into());}
     review.recheck(&cleanup.path)?;
     cache_permissions::validate_directory(directory)?;
+    commit_check()?;
     external_store::replace_file(&cleanup.path,&destination).map_err(|e|e.to_string())?;
     cleanup.owned=false;
+    #[cfg(unix)]fs::File::open(directory).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
     save_download_meta(directory,&name,&DownloadMeta{etag:None,last_modified:None,received:size,source_id:Some(source_id),sha256:Some(digest.clone())})?;
     Ok(DownloadedAsset{path:destination.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:digest,verified:true})
 }
@@ -1807,14 +1926,9 @@ async fn download_release_asset_resilient(
     historical:Option<bool>,
     reviewed_version:Option<String>,
 ) -> Result<DownloadedAsset, String> {
-    let _admission=admit_gui_mutation(&app)?;
-    let max_retries = max_retries.unwrap_or(5).clamp(1,5);
-    let parsed_url = parse_https_url(&url, "The download must come from an HTTPS source.")?;
-    let expected_sha256 = normalize_expected_sha256(expected_sha256)?;
-    let safe_name = verified_cache_name(&url,&file_name,expected_sha256.as_deref().unwrap_or("unverified"),source_id.as_deref())?;
-    let state = app.state::<DownloadsState>();
-    let _transfer = state.transfer.try_lock().map_err(|_| "Another download is active.")?;
-    let directory = cache_directory(&app)?;
+    let admission=admit_gui_mutation(&app)?;
+    let state=app.state::<DownloadsState>();
+    let transfer=state.transfer.clone().try_lock_owned().map_err(|_|"Another download is active.")?;
     // Register the controls before credentials, provider review and cache hashing.
     // These can await network/keychain work and must not lose cancellation.
     let control = {
@@ -1829,7 +1943,34 @@ async fn download_release_asset_resilient(
         downloads.insert(download_id.clone(), new_control.clone());
         new_control
     };
-    let result = async {
+    let mut waiter=TransferWaiter{cancelled:control.cancelled.clone(),settled:false};
+    let runtime=tokio::runtime::Handle::current();
+    let result=tauri::async_runtime::spawn_blocking(move||{
+        let _admission=admission;let _transfer=transfer;
+        runtime.block_on(async{
+            let result=download_release_asset_worker(&app,url,file_name,expected_sha256,&download_id,max_retries,source_id,previous_path,private_access,automatic_from,historical,reviewed_version,&control).await;
+            app.state::<DownloadsState>().downloads.lock().await.remove(&download_id);
+            result
+        })
+    }).await;
+    waiter.settled=true;
+    result.map_err(|_|"Download worker failed.")?
+}
+async fn download_release_asset_worker(
+    app:&tauri::AppHandle,url:String,file_name:String,expected_sha256:Option<String>,download_id:&str,max_retries:Option<u32>,
+    source_id:Option<String>,previous_path:Option<String>,private_access:Option<private_provider::PrivateAccess>,
+    automatic_from:Option<String>,historical:Option<bool>,reviewed_version:Option<String>,control:&DownloadControl,
+)->Result<DownloadedAsset,String>{
+    let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+    let root=match external_store::read_settings(&config)?{Some(raw)=>serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?,None=>serde_json::Value::Null};
+    control.clock.lock().map_err(|_|"Download clock unavailable.")?.set_limit(download_budget::configured_limit(&root,false));
+    control.check_budget()?;
+    if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
+    let max_retries=max_retries.unwrap_or(5).clamp(1,5);
+    let parsed_url=parse_https_url(&url,"The download must come from an HTTPS source.")?;
+    let expected_sha256=normalize_expected_sha256(expected_sha256)?;
+    let safe_name=verified_cache_name(&url,&file_name,expected_sha256.as_deref().unwrap_or("unverified"),source_id.as_deref())?;
+    let directory=cache_directory(app)?;
     let historical=historical.unwrap_or(false);
     if historical&&automatic_from.is_some(){return Err("Historical downloads cannot authorize automatic installation.".into());}
     let access=if let Some(id)=source_id.as_deref(){
@@ -2176,6 +2317,10 @@ async fn download_release_asset_resilient(
         review.recheck(&temporary)?;
         cache_permissions::validate_directory(&directory)?;
         save_partial_meta(&directory,&safe_name,&meta)?;
+        control.check_budget()?;
+        if control.cancelled.load(Ordering::SeqCst){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
+        // From this point publication is a committed operation; finish the
+        // sidecar and report its actual result even if the caller disconnects.
         external_store::replace_file(&temporary,&destination).map_err(|error|error.to_string())?;
         #[cfg(unix)]fs::File::open(&directory).and_then(|f|f.sync_all()).map_err(|error|error.to_string())?;
         save_download_meta(&directory, &safe_name, &meta)?;
@@ -2206,9 +2351,6 @@ async fn download_release_asset_resilient(
             verified: expected_sha256.is_some(),
         });
     }
-    }.await;
-    state.downloads.lock().await.remove(&download_id);
-    result
 }
 
 fn partial_path(directory: &Path, safe_name: &str) -> std::path::PathBuf {

@@ -173,11 +173,29 @@ pub(crate) fn run_contained(mut command:Command,deadline:Instant,cancel:Option<&
     Ok(status)
 }
 
-pub(crate) fn run(executable:&Path,args:&[String],deadline:Instant,empty_exit_one:bool,cancel:Option<&AtomicBool>)->Result<String,String>{
+pub(super) struct QueryOutput{pub stdout:String,pub uncertain:bool}
+/// An unknown diagnostic is evidence of incomplete observation, not absence.
+/// Never propagate raw stderr (which may contain private repository details).
+pub(super) fn diagnostic_uncertain(executable:&Path,stderr:&str)->bool{
+    let name=executable.file_name().and_then(|v|v.to_str()).unwrap_or("").to_ascii_lowercase();
+    stderr.lines().map(str::trim).filter(|line|!line.is_empty()).any(|line|{
+        !matches!(name.as_str(),"apt"|"apt.exe"|"apt-get"|"apt-cache")||
+        line!="WARNING: apt does not have a stable CLI interface. Use with caution in scripts."
+    })
+}
+pub(super) fn run_query(executable:&Path,args:&[String],deadline:Instant,empty_exit_one:bool,cancel:Option<&AtomicBool>)->Result<QueryOutput,String>{
     let (status,stdout,stderr)=capture_command(executable,args,deadline,cancel)?;
-    if executable.file_name().and_then(|v|v.to_str())==Some("winget.exe")&&status.code().map(|v|v as u32)==Some(0x8A150014){return Ok("\0winget-no-applications".into());}
-    if !status.success()&&!(empty_exit_one&&status.code()==Some(1)&&stdout.len()?==0&&stderr.len()?==0){return Err(format!("Package manager query failed (exit {}).",status.code().map(|v|v.to_string()).unwrap_or_else(||"unknown".into())));}
-    stdout.read()
+    let no_applications=executable.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("winget.exe"))&&status.code().map(|v|v as u32)==Some(0x8A150014);
+    if !no_applications&&!status.success()&&!(empty_exit_one&&status.code()==Some(1)&&stdout.len()?==0&&stderr.len()?==0){return Err(format!("Package manager query failed (exit {}).",status.code().map(|v|v.to_string()).unwrap_or_else(||"unknown".into())));}
+    let diagnostics=stderr.read()?;
+    let uncertain=diagnostic_uncertain(executable,&diagnostics);
+    Ok(QueryOutput{stdout:if no_applications{"\0winget-no-applications".into()}else{stdout.read()?},uncertain})
+}
+/// Direct identity/authority consumers require complete evidence.
+pub(crate) fn run(executable:&Path,args:&[String],deadline:Instant,empty_exit_one:bool,cancel:Option<&AtomicBool>)->Result<String,String>{
+    let output=run_query(executable,args,deadline,empty_exit_one,cancel)?;
+    if output.uncertain{return Err("Package manager reported incomplete or unrecognized diagnostics.".into());}
+    Ok(output.stdout)
 }
 #[cfg(any(target_os="linux",target_os="macos"))]
 pub(crate) fn run_raw(executable:&Path,args:&[String],deadline:Instant)->Result<(Option<i32>,String,String),String>{

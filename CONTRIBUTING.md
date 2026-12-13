@@ -40,8 +40,9 @@ share, and modify. It will **never** contain, support, or condone:
 - NO CLA
 - NO TERMS OF USE
 - NO THIRD PARTY LICENSING AGREEMENTS
-- NO SUBSCRIPTIONS
-- NO AUTOMATIC INSTALLATION OR UPDATES
+- NO paid subscriptions or forced background installation or updates
+
+User-authorized catalog subscriptions, scheduled checks and explicitly opted-in automation are supported. Preserve manual operation, opt-out defaults and exact native mutation authorization.
 
 Pull requests that add any of the above will be rejected. This is a
 hard constraint, not a preference. AI-assisted development is allowed under the
@@ -85,8 +86,8 @@ Updainium is a [Tauri 2](https://v2.tauri.app/) desktop application with a
 
 ### Prerequisites
 
-- **Node.js 22** and **npm** (the project is built and released with Node 22).
-- **Rust** (stable toolchain) via [rustup](https://rustup.rs/).
+- **Node.js** and **npm** matching the current producer workflow's pinned runtime.
+- **Rust** via [rustup](https://rustup.rs/), matching the producer workflow's reviewed toolchain.
 - The **Tauri system dependencies** for your OS. Follow the platform-specific
   instructions in the [Tauri prerequisites guide](https://v2.tauri.app/start/prerequisites/).
 
@@ -110,8 +111,7 @@ npm run check
 npm run tauri build
 ```
 
-Release bundles are produced in CI (see `.github/workflows/release.yml`) for
-Linux (`.deb`, `.rpm`, `.AppImage`), Windows (`.msi`, `.exe`), and macOS (`.dmg`).
+The fork publishes only the Windows x64 Portable ZIP and SHA256SUMS. The producer is `.github/workflows/audit-candidate.yml` on the approved GitHub-hosted Windows runner; `.github/workflows/release-candidate.yml` publishes verified artifacts without rebuilding. Other platform source and tests remain supported development scope, not published binaries. Follow [AGENTS.md](AGENTS.md) and [RELEASE.md](RELEASE.md): verify changed or missing inputs once after implementation, and keep Pages deployment separate.
 
 ---
 
@@ -168,8 +168,7 @@ so all changes go through a pull request.
 
 - A clear description and a focused diff.
 - Confirmation that you built and tested the change.
-- No telemetry, no third-party integrations, no new terms, no AI features, and no
-  unrelated changes. AI-assisted code is allowed when supervised, security-reviewed,
+- No telemetry, no unauthorized third-party integrations, no new terms, no AI features, and no unrelated changes. Supported opt-in providers, catalogs and automation must preserve existing consent and security contracts. AI-assisted code is allowed when supervised, security-reviewed,
   and disclosed.
 - Passing checks on the branch.
 

@@ -7,12 +7,12 @@ mod adapters;
 #[cfg(target_os="linux")]
 pub(crate) fn rpm_removal_protected(name:&str)->bool{adapters::rpm_protected(name)}
 mod actions;
-mod journal;
+pub(crate) mod journal;
 pub mod extension;
 pub mod manual;
 pub(crate) use journal::PendingReview;
 pub(crate) fn require_native_idle(directory:&Path)->Result<(),String>{journal::require_idle(directory)}
-pub(crate) fn native_action_active()->bool{actions::ACTION.try_lock().is_err()}
+pub(crate) fn native_action_active()->bool{actions::ACTION.try_lock().is_err()||crate::ordinary_process::active()}
 pub(crate) fn guard_native_catalog_write(directory:&Path,next:&serde_json::Value)->Result<(),String>{journal::guard_catalog_write(directory,next)}
 pub use actions::{NativeActionRequest,NativeActionResult};
 pub use query::{query, ManagerQuery, QueryResult};

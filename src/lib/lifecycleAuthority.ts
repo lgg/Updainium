@@ -19,3 +19,10 @@ export function lifecycleAllowed(source:Pick<TrackedSource,"updateAuthority"|"pa
   if(authority==="updainium")return portable&&!native&&!source.trackingOnly;
   return false;
 }
+
+/** Explicit opening is not permission to install, update, quit or uninstall. */
+export function manualLaunchAllowed(source:Pick<TrackedSource,"updateAuthority"|"packageIdentity"|"portableDirectory"|"trackingOnly"|"appIdentifier">):boolean{
+ if(!validConfiguredRoute(source)||source.trackingOnly||source.packageIdentity)return false;
+ if(lifecycleAllowed(source))return true;
+ return source.updateAuthority==="vendor"&&!source.portableDirectory&&typeof source.appIdentifier==="string"&&!!source.appIdentifier.trim();
+}

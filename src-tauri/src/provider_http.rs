@@ -293,9 +293,49 @@ async fn fetch_one(cache: &PageCache, client: &Client, url: Url, credential: Opt
 }
 
 pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<String>, mode: Mode, private_access: Option<PrivateAccess>) -> Result<Page,String> {
+    fetch_page_inner(cache,tokens,urls,mode,private_access,false).await
+}
+/// Bounded continuation uses the successful endpoint, credential, cache,
+/// rate scope and original deadline; never follow an arbitrary Link URL.
+pub(crate) async fn fetch_release_list(cache:&PageCache,tokens:&ApiTokenState,urls:Vec<String>,mode:Mode,access:Option<PrivateAccess>)->Result<Page,String>{
+    fetch_page_inner(cache,tokens,urls,mode,access,true).await
+}
+fn release_page_size(url:&Url)->Result<usize,String>{
+    let sizes:Vec<_>=url.query_pairs().filter(|(k,_)|k=="per_page"||k=="limit").collect();
+    if !url.path().ends_with("/releases")||sizes.len()!=1||url.query_pairs().any(|(k,v)|k=="page"&&v!="1"){return Err("Invalid paginated release endpoint.".into());}
+    sizes[0].1.parse::<usize>().ok().filter(|v|matches!(*v,20|100)).ok_or_else(||"Invalid release page size.".into())
+}
+fn release_page_url(base:&Url,page:usize)->Url{
+    let pairs:Vec<_>=base.query_pairs().filter(|(k,_)|k!="page").map(|(k,v)|(k.into_owned(),v.into_owned())).collect();
+    let mut next=base.clone();next.set_query(None);next.query_pairs_mut().extend_pairs(pairs).append_pair("page",&page.to_string());next
+}
+fn release_page_more(page:&Page,size:usize)->Result<bool,String>{
+    let count=page.payload.as_array().ok_or("Invalid release list.")?.len();
+    if count>size{return Err("Provider exceeded the requested release page size.".into());}
+    Ok(page.has_next.unwrap_or(count==size))
+}
+fn merge_release_pages(page:&mut Page,part:Page,size:usize,bytes:&mut usize)->Result<bool,String>{
+    let more=release_page_more(&part,size)?;
+    *bytes=bytes.saturating_add(serde_json::to_vec(&part.payload).map_err(|_|"Invalid release list.")?.len());
+    if *bytes>8*1024*1024{return Err("Release search exceeded its bounded byte budget; results are incomplete.".into());}
+    let rows=page.payload.as_array_mut().ok_or("Invalid release list.")?;
+    let next=part.payload.as_array().ok_or("Invalid release list.")?;
+    if rows.len().saturating_add(next.len())>500{return Err("Release search exceeded its bounded row budget.".into());}
+    let mut tags=std::collections::HashSet::new();
+    if rows.iter().chain(next.iter()).filter_map(|row|row["tag_name"].as_str()).any(|tag|!tags.insert(tag)){
+        return Err("Duplicate release tag across provider pages; refresh for an unambiguous observation.".into());
+    }
+    rows.extend(next.iter().cloned());
+    page.fetched_at=page.fetched_at.min(part.fetched_at);
+    page.cached&=part.cached;
+    page.has_next=Some(more);
+    Ok(more)
+}
+async fn fetch_page_inner(cache:&PageCache,tokens:&ApiTokenState,urls:Vec<String>,mode:Mode,private_access:Option<PrivateAccess>,complete_list:bool)->Result<Page,String>{
     if urls.is_empty() || urls.len() > 5 { return Err("Invalid provider endpoint list.".into()); }
     let urls = urls.iter().map(|value| validated_url(value)).collect::<Result<Vec<_>,_>>()?;
     let search = matches!(mode,Mode::Search{..});
+    if complete_list{if search{return Err("Invalid release-list request mode.".into());}for url in &urls{release_page_size(url)?;}}
     if search && urls.iter().any(|url| !github_url(url) || url.path() != "/search/repositories") {
         return Err("Invalid GitHub search endpoint.".into());
     }
@@ -330,7 +370,7 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
             if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
         }
         if search&&github::api_token(tokens.clone()).await?.as_deref()!=public_credential.as_ref().map(|value|value.token.as_str()){return Err("GitHub search credential changed; review again.".into());}
-        let result = tokio::time::timeout_at(deadline,fetch_one(cache,&client,url,credential,search,private_scope.is_some())).await.map_err(|_|"Provider request deadline exceeded.".to_owned())?;
+        let result = tokio::time::timeout_at(deadline,fetch_one(cache,&client,url.clone(),credential,search,private_scope.is_some())).await.map_err(|_|"Provider request deadline exceeded.".to_owned())?;
         if search&&github::api_token(tokens.clone()).await?.as_deref()!=public_credential.as_ref().map(|value|value.token.as_str()){return Err("GitHub search credential changed; review again.".into());}
         if let (Some(scope),Some(credential))=(&private_scope,&private_credential){
             if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
@@ -338,6 +378,28 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
         match result {
             Ok(mut page) => {
                 if let Some(scope)=&private_scope{scope.prepare_release_payload(&mut page.payload);}
+                if !complete_list{return Ok(page);}
+                let size=release_page_size(&url)?;
+                let mut more=release_page_more(&page,size)?;
+                if !more{page.has_next=Some(false);return Ok(page);}
+                let mut bytes=serde_json::to_vec(&page.payload).map_err(|_|"Invalid release list.")?.len();
+
+                for number in 2..=5{
+                    let next=release_page_url(&url,number);
+                    if let (Some(scope),Some(credential))=(&private_scope,&private_credential){
+                        scope.validate_metadata(&next)?;
+                        if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
+                    }
+                    let mut part=tokio::time::timeout_at(deadline,fetch_one(cache,&client,next,credential,false,private_scope.is_some())).await
+                        .map_err(|_|"Provider request deadline exceeded.".to_owned())?.map_err(|e|e.message())?;
+                    if let (Some(scope),Some(credential))=(&private_scope,&private_credential){
+                        if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
+                        scope.prepare_release_payload(&mut part.payload);
+                    }
+                    more=merge_release_pages(&mut page,part,size,&mut bytes)?;
+                    if !more{break;}
+                }
+                page.has_next=Some(more);
                 return Ok(page);
             },
             Err(Failure::NotFound) => continue,
@@ -399,22 +461,28 @@ impl SearchRequests{
 #[derive(Default)]
 struct MetadataRegistry{
     active:HashMap<String,AbortHandle>,
+    anonymous:usize,
     early:crate::request_registry::EarlyCancellation,
 }
 #[derive(Default)]
 pub(crate) struct MetadataRequests(StdMutex<MetadataRegistry>);
-struct MetadataLease<'a>{requests:&'a MetadataRequests,id:String}
+struct MetadataLease<'a>{requests:&'a MetadataRequests,id:Option<String>}
 impl Drop for MetadataLease<'_>{
-    fn drop(&mut self){if let Ok(mut state)=self.requests.0.lock(){state.active.remove(&self.id);}}
+    fn drop(&mut self){
+        if let Ok(mut state)=self.requests.0.lock(){
+            if let Some(id)=&self.id{state.active.remove(id);}
+            else{state.anonymous=state.anonymous.saturating_sub(1);}
+        }
+    }
 }
 impl MetadataRequests{
     fn start(&self,id:String)->Result<(MetadataLease<'_>,AbortRegistration),String>{
         let mut state=self.0.lock().map_err(|_|"Metadata request registry unavailable.")?;
         state.early.check(&id)?;
-        if state.active.len()>=8||state.active.contains_key(&id){return Err("Too many active or duplicate metadata requests.".into());}
+        if state.active.len()+state.anonymous>=8||state.active.contains_key(&id){return Err("Too many active or duplicate metadata requests.".into());}
         let (abort,registration)=AbortHandle::new_pair();
         state.active.insert(id.clone(),abort);
-        Ok((MetadataLease{requests:self,id},registration))
+        Ok((MetadataLease{requests:self,id:Some(id)},registration))
     }
     fn cancel(&self,id:&str)->Result<(),String>{
         let mut state=self.0.lock().map_err(|_|"Metadata request registry unavailable.")?;
@@ -422,10 +490,18 @@ impl MetadataRequests{
         if let Some(abort)=state.active.get(id){abort.abort();}
         Ok(())
     }
+    fn start_anonymous(&self)->Result<MetadataLease<'_>,String>{
+        let mut state=self.0.lock().map_err(|_|"Metadata request registry unavailable.")?;
+        if state.active.len()+state.anonymous>=8{return Err("Too many active metadata requests.".into());}
+        state.anonymous+=1;
+        Ok(MetadataLease{requests:self,id:None})
+    }
     pub(crate) async fn run<T>(&self,id:Option<String>,work:impl std::future::Future<Output=Result<T,String>>)->Result<T,String>{
-        let Some(id)=id else{return work.await;};
-        let (_lease,registration)=self.start(id)?;
-        Abortable::new(work,registration).await.unwrap_or_else(|_|Err("Metadata request cancelled.".into()))
+        match id{
+            Some(id)=>{let (_lease,registration)=self.start(id)?;
+                Abortable::new(work,registration).await.unwrap_or_else(|_|Err("Metadata request cancelled.".into()))},
+            None=>{let _lease=self.start_anonymous()?;work.await}
+        }
     }
 }
 #[tauri::command]
@@ -465,6 +541,21 @@ pub async fn search_github_repositories(app:tauri::AppHandle, query: String, pag
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn anonymous_and_named_metadata_share_the_same_admission_bound(){
+        let requests=MetadataRequests::default();
+        let mut anonymous=(0..7).map(|_|requests.start_anonymous().unwrap()).collect::<Vec<_>>();
+        let (named,_)=requests.start("named".into()).unwrap();
+        assert!(requests.start_anonymous().is_err());
+        assert!(requests.start("other".into()).is_err());
+        requests.cancel("named").unwrap();
+        assert!(requests.start_anonymous().is_err());
+        drop(named);
+        let last=requests.start_anonymous().unwrap();
+        assert!(requests.start("other".into()).is_err());
+        drop(last);anonymous.pop();
+        assert!(requests.start("other".into()).is_ok());
+    }
     #[test]
     fn metadata_cancellation_isolated_and_early_cancel_is_sticky(){
         let requests=MetadataRequests::default();
@@ -571,6 +662,120 @@ mod tests {
         drop(guard);
         assert!(waiting.await.is_err());
     }
+    // Disposable HTTP fixtures only: production URL validation stays HTTPS-only.
+    // The test owns both listeners and synchronizes on actual accepted requests.
+    fn local_response(
+        responses:Vec<(&'static str,&'static str)>,
+        hold_first:bool,
+    )->(Url,tokio::sync::mpsc::UnboundedReceiver<String>,std::sync::mpsc::Sender<()>,std::thread::JoinHandle<usize>){
+        use std::{io::{Read,Write},net::TcpListener};
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url=Url::parse(&format!("http://{}/releases",listener.local_addr().unwrap())).unwrap();
+        let (seen_tx,seen_rx)=tokio::sync::mpsc::unbounded_channel();
+        let (release_tx,release_rx)=std::sync::mpsc::channel();
+        let worker=std::thread::spawn(move||{
+            let deadline=Instant::now()+Duration::from_secs(8);
+            let mut count=0;
+            for (status,body) in responses{
+                let mut stream=loop{
+                    match listener.accept(){
+                        Ok((stream,_))=>break stream,
+                        Err(err) if err.kind()==std::io::ErrorKind::WouldBlock&&Instant::now()<deadline=>std::thread::sleep(Duration::from_millis(5)),
+                        Err(err)=>panic!("fixture accept: {err}"),
+                    }
+                };
+                // Accepted sockets can inherit the listener's nonblocking mode
+                // on Windows. The fixture uses blocking I/O with bounded timeouts.
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+                stream.set_write_timeout(Some(Duration::from_secs(4))).unwrap();
+                let mut header=Vec::new();
+                while !header.ends_with(b"\r\n\r\n"){
+                    assert!(header.len()<16384);
+                    let mut byte=[0];
+                    stream.read_exact(&mut byte).unwrap();header.push(byte[0]);
+                }
+                seen_tx.send(String::from_utf8(header).unwrap()).unwrap();
+                if hold_first&&count==0{release_rx.recv_timeout(Duration::from_secs(5)).unwrap();}
+                write!(stream,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                count+=1;
+            }
+            count
+        });
+        (url,seen_rx,release_tx,worker)
+    }
+    fn local_client()->Client{
+        Client::builder().no_proxy().timeout(Duration::from_secs(6)).build().unwrap()
+    }
+    async fn seen_request(rx:&mut tokio::sync::mpsc::UnboundedReceiver<String>)->String{
+        tokio::time::timeout(Duration::from_secs(3),rx.recv()).await.unwrap().unwrap()
+    }
+    #[tokio::test]
+    async fn independent_origins_and_same_key_cache_are_not_globally_serialized(){
+        let (a,mut a_seen,a_release,a_worker)=local_response(vec![("200 OK","[1]")],true);
+        let (b,mut b_seen,_b_release,b_worker)=local_response(vec![("200 OK","[2]")],false);
+        let cache=PageCache::default();let client=local_client();
+        let first=fetch_one(&cache,&client,a.clone(),None,false,false);
+        tokio::pin!(first);
+        // Poll the request concurrently with the accept signal, without relying
+        // on wall-clock timings to establish which request arrived first.
+        tokio::select!{
+            _=seen_request(&mut a_seen)=>{},
+            _=&mut first=>panic!("held response finished before release"),
+        }
+        let same=fetch_one(&cache,&client,a.clone(),None,false,false);
+        tokio::pin!(same);
+        assert!(tokio::time::timeout(Duration::from_millis(20),&mut same).await.is_err());
+        let other=fetch_one(&cache,&client,b,None,false,false);
+        let other=tokio::time::timeout(Duration::from_secs(3),other).await.unwrap().map_err(Failure::message).unwrap();
+        assert_eq!(other.payload,serde_json::json!([2]));
+        seen_request(&mut b_seen).await;
+        a_release.send(()).unwrap();
+        let page=first.await.map_err(Failure::message).unwrap();
+        assert_eq!(page.payload,serde_json::json!([1]));assert!(!page.cached);
+        let page=same.await.map_err(Failure::message).unwrap();
+        assert!(page.cached);assert_eq!(page.payload,serde_json::json!([1]));
+        assert_eq!(a_worker.join().unwrap(),1);assert_eq!(b_worker.join().unwrap(),1);
+    }
+    #[tokio::test]
+    async fn private_same_key_reauthorizes_and_denial_purges_cached_payload(){
+        let (url,mut seen,_release,worker)=local_response(vec![("200 OK","[1]"),("401 Unauthorized","{}")],false);
+        let cache=PageCache::default();let client=local_client();
+        let credential=Credential{provider:Provider::Github,token:"fixture-only-token".into()};
+        let first=fetch_one(&cache,&client,url.clone(),Some(&credential),false,true).await.map_err(Failure::message).unwrap();
+        assert!(!first.cached);assert_eq!(first.payload,serde_json::json!([1]));
+        let first_header=seen_request(&mut seen).await.to_ascii_lowercase();
+        assert!(first_header.contains("authorization: bearer fixture-only-token"));
+        let second=fetch_one(&cache,&client,url,Some(&credential),false,true).await;
+        assert!(matches!(second,Err(Failure::Unauthorized)));
+        let second_header=seen_request(&mut seen).await.to_ascii_lowercase();
+        assert!(second_header.contains("authorization: bearer fixture-only-token"));
+        assert!(cache.0.lock().await.pages.is_empty());
+        assert_eq!(worker.join().unwrap(),2);
+    }
+    #[tokio::test]
+    async fn cancelled_rate_waiter_never_dispatches_and_releases_admission(){
+        let (url,mut seen,_release,worker)=local_response(vec![("200 OK","[]")],false);
+        let cache=PageCache::default();let client=local_client();
+        let registry=MetadataRequests::default();
+        let key=rate_key(&url,None,false);
+        let gate=acquire_rate_budget(&key).await.unwrap();
+        {
+            let pending=registry.run(Some("cancel-fixture".into()),async{
+                fetch_one(&cache,&client,url.clone(),None,false,false).await.map_err(Failure::message)
+            });
+            tokio::pin!(pending);
+            assert!(tokio::time::timeout(Duration::from_millis(20),&mut pending).await.is_err());
+            registry.cancel("cancel-fixture").unwrap();
+            assert!(pending.await.is_err());
+            assert!(seen.try_recv().is_err());
+        }
+        drop(gate);
+        let page=registry.run(None,async{fetch_one(&cache,&client,url,None,false,false).await.map_err(Failure::message)}).await.unwrap();
+        assert_eq!(page.payload,serde_json::json!([]));
+        seen_request(&mut seen).await;assert_eq!(worker.join().unwrap(),1);
+    }
     #[test]
     fn rate_limits_and_page_headers_are_interpreted() {
         let mut headers = HeaderMap::new();
@@ -588,5 +793,38 @@ mod tests {
         assert_eq!(has_next(&headers,&url),Some(false));
         assert_ne!(rate_key(&url,Some("secret"),true),rate_key(&url,Some("secret"),false));
         assert!(!rate_key(&url,Some("secret"),true).contains("secret"));
+    }
+}
+
+#[cfg(test)]mod release_pagination_tests{
+    use super::*;
+    #[test]fn pagination_keeps_the_exact_endpoint_and_bounded_size(){
+        let base=Url::parse("https://git.example/api/v4/projects/a%2Fb/releases?per_page=100&page=1").unwrap();
+        assert_eq!(release_page_size(&base).unwrap(),100);
+        let next=release_page_url(&base,2);
+        assert_eq!(next.path(),base.path());
+        assert_eq!(next.origin(),base.origin());
+        assert_eq!(next.query(),Some("per_page=100&page=2"));
+        assert!(release_page_size(&next).is_err());
+        assert!(release_page_size(&Url::parse("https://git.example/releases?limit=999").unwrap()).is_err());
+    }
+    #[test]fn merged_pages_preserve_exact_tags_and_oldest_observation(){
+        let mut first=Page{payload:serde_json::json!([{"tag_name":"v3","assets":[]}]),has_next:Some(true),fetched_at:200,cached:true};
+        let second=Page{payload:serde_json::json!([{"tag_name":"v2","assets":[{"name":"app.zip"}]}]),has_next:Some(false),fetched_at:100,cached:false};
+        let mut bytes=100;
+        assert!(!merge_release_pages(&mut first,second,20,&mut bytes).unwrap());
+        assert_eq!(first.payload.as_array().unwrap().len(),2);
+        assert_eq!(first.payload[1]["assets"][0]["name"],"app.zip");
+        assert_eq!(first.fetched_at,100);assert!(!first.cached);assert_eq!(first.has_next,Some(false));
+        let duplicate=Page{payload:serde_json::json!([{"tag_name":"v2"}]),has_next:Some(false),fetched_at:300,cached:false};
+        assert!(merge_release_pages(&mut first,duplicate,20,&mut bytes).is_err());
+        assert_eq!(first.payload.as_array().unwrap().len(),2);
+    }
+    #[test]fn unknown_pagination_is_not_complete_on_a_saturated_page(){
+        let mut page=Page{payload:serde_json::json!(vec![0;20]),has_next:None,fetched_at:0,cached:false};
+        assert!(release_page_more(&page,20).unwrap());
+        page.has_next=Some(false);assert!(!release_page_more(&page,20).unwrap());
+        page.payload=serde_json::json!(vec![0;21]);assert!(release_page_more(&page,20).is_err());
+        page.payload=serde_json::json!([]);page.has_next=Some(true);assert!(release_page_more(&page,20).unwrap());
     }
 }

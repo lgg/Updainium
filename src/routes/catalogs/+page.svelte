@@ -12,7 +12,7 @@
   import {sourceKey} from "#lib/sourceIdentity";
   import {normalizeOrganization} from "#lib/libraryOrganization";
   import {catalogLocation,parsePrivateCatalogReference,localSubscriptions,locationKey,parseCatalog,variantsFor,compatible,selectedSources,variantAuthentication,mergeCatalogSelection,variantKey,publicExport,nextRefresh,MAX_CATALOG_BYTES,type Catalog,type Location,type Subscription,type CatalogCredentialRef} from "#lib/sharedCatalog";
-  import {fetchCatalog,cancelCatalog,saveSubscription,changeSubscription,refreshSubscription,forgetCatalogDiff,acknowledgeCatalogNotification,type CatalogPreview} from "#lib/sharedCatalogStore";
+  import {fetchCatalog,cancelCatalog,saveSubscription,catalogCommitReview,changeSubscription,refreshSubscription,forgetCatalogDiff,acknowledgeCatalogNotification,type CatalogPreview} from "#lib/sharedCatalogStore";
   let ready=$state(false),busy=$state(false),writing=$state(false),disposed=false,error=$state(""),message=$state("");
   let os=$state(""),arch=$state(""),managers=$state<string[]>([]);
   let mode=$state<"public"|"github">("public"),url=$state(""),repo=$state(""),reference=$state("main"),path=$state("catalog.json");
@@ -120,9 +120,11 @@
       const entries=selectedSources(reviewed,keys,os,arch,available,()=>crypto.randomUUID(),location?.kind==="github");
       if(!await confirm(t("catalogs.addConfirm",{count:entries.length}),{title:t("catalogs.addTitle"),kind:"warning"}))return;
       if(disposed||manifest!==reviewed)throw Error(t("catalogs.previewChanged"));
+      let commitReview:ReturnType<typeof catalogCommitReview>|undefined;
       if(location?.kind==="github"){
         const verified=await fetchCatalog(location,crypto.randomUUID(),preview?.credentialScope,preview?.credentialRef,false);
         if(verified.stale||JSON.stringify(verified.catalog)!==JSON.stringify(reviewed))throw Error(t("catalogs.privateChanged"));
+        commitReview=catalogCommitReview(verified,false);
       }
       if(disposed||manifest!==reviewed)throw Error(t("catalogs.previewChanged"));
       let count=0,skipped=0,conflicts=0;
@@ -130,13 +132,13 @@
         if(entries.some(s=>s.packageIdentity&&!enabledManagerIds(current.plugins.nativeManagers).includes(s.packageIdentity.manager)))throw Error(t("catalogs.managerDisabled"));
         const result=mergeCatalogSelection(current.sources,entries);count=result.added;skipped=result.skipped;conflicts=result.conflicts;
         return {...current,sources:result.sources};
-      });
+      },undefined,false,commitReview);
       selected=new Set();message=t("catalogs.addResult",{added:count,skipped})+(conflicts?" "+t("catalogs.accessConflicts",{count:conflicts}):"");
     }catch(e){error=String(e);}finally{writing=false;}
   }
   async function subscribe(){
     if(!manifest||!previewLocation||!preview||preview.stale||busy||writing)return;writing=true;error="";
-    try{const loc=previewLocation,review=preview;if(loc.kind==="github"){const verified=await fetchCatalog(loc,crypto.randomUUID(),review.credentialScope,review.credentialRef,false);if(verified.stale||JSON.stringify(verified.catalog)!==JSON.stringify(review.catalog)||disposed||preview!==review)throw Error(t("catalogs.privateChanged"));}await saveSubscription(loc,review,interval);previewSubscriptionScope=loc.kind==="github"?review.credentialScope:undefined;message=t("catalogs.subscribed");}
+    try{const loc=previewLocation,review=preview;let committed=review;if(loc.kind==="github"){const verified=await fetchCatalog(loc,crypto.randomUUID(),review.credentialScope,review.credentialRef,false);if(verified.stale||JSON.stringify(verified.catalog)!==JSON.stringify(review.catalog)||disposed||preview!==review)throw Error(t("catalogs.privateChanged"));committed=verified;}await saveSubscription(loc,committed,interval);previewSubscriptionScope=loc.kind==="github"?review.credentialScope:undefined;message=t("catalogs.subscribed");}
     catch(e){error=String(e);}finally{writing=false;}
   }
   async function configure(row:Subscription,paused:boolean,hours:number,notifyNew?:boolean){

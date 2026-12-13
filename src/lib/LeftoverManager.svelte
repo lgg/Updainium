@@ -4,7 +4,7 @@
  import {confirm} from "@tauri-apps/plugin-dialog";
  import type {TrackedSource} from "./catalog";
  import {t} from "./i18n";
- import {managedReviewKey,reviewedLeftovers,isSelectableLeftover,cleanupSelectionLimit,type ManagedOperation} from "./managedReview";
+ import {managedReviewKey,managedReviewActive,reviewedLeftovers,isSelectableLeftover,cleanupSelectionLimit,type ManagedOperation} from "./managedReview";
  type Row={path:string;kind:string;bytes?:number|null;location?:string|null;revision?:string|null;reason?:string|null};
  type Inventory={rows:Row[];complete:boolean;errors:string[]};
  let {source,disabled,withOperation}:{source:TrackedSource;disabled:boolean;withOperation:ManagedOperation}=$props();
@@ -30,8 +30,8 @@
    if(disabled||busy||scanning||!chosen.length)return;
    const rows=[...chosen],key=binding(),args=argumentsForSource();
    busy=true;error="";
-   try{if(!await confirm(t("leftovers.confirm",{paths:rows.map(r=>r.path).join("\n")}),{title:t("leftovers.title")}))return;if(key!==binding()||disabled){result=null;selected=[];return;}const response=await withOperation(()=>{if(key!==binding())throw Error(t("relocation.changed"));return invoke<Inventory>("leftover_remove",{...args,selection:rows.map(row=>({location:row.location,revision:row.revision}))});});if(key===binding()){result=response;inspected=key;}else result=null;selected=[];}
-   catch(e){error=String(e);result=null;selected=[];}finally{busy=false;}
+   try{if(!await confirm(t("leftovers.confirm",{paths:rows.map(r=>r.path).join("\n")}),{title:t("leftovers.title")}))return;if(!managedReviewActive(key,binding(),disposed)||disabled){if(!disposed){result=null;selected=[];}return;}const response=await withOperation(()=>{if(!managedReviewActive(key,binding(),disposed))throw Error(t("relocation.changed"));return invoke<Inventory>("leftover_remove",{...args,selection:rows.map(row=>({location:row.location,revision:row.revision}))});});if(disposed)return;if(managedReviewActive(key,binding(),disposed)){result=response;inspected=key;}else result=null;selected=[];}
+   catch(e){if(!disposed){if(key===binding())error=String(e);result=null;selected=[];}}finally{if(!disposed)busy=false;}
  }
 </script>
 <section class="leftovers"><strong>{t("leftovers.title")}</strong><p>{t("leftovers.hint")}</p><button type="button" disabled={busy||disabled||scanning} onclick={inspect}>{t("leftovers.scan")}</button>{#if scanning}<p role="status">{t("status.checking")}</p>{/if}

@@ -24,7 +24,6 @@ fn desktop_name(raw:&str)->Option<String>{
     fields.get("Name").filter(|v|text(v)&&!v.contains('\\')).map(|v|v.to_string())
 }
 fn read_desktop(path:&Path,remaining:&mut u64)->Result<String,String>{
-    use std::os::unix::fs::MetadataExt;
     let mut file=crate::open_regular_file(path)?;
     let before=file.metadata().map_err(|e|e.to_string())?;let size=before.len();
     if size==0||size>128*1024||size.saturating_add(1)>*remaining{return Err("Desktop observation exceeds the read budget.".into());}
@@ -32,10 +31,7 @@ fn read_desktop(path:&Path,remaining:&mut u64)->Result<String,String>{
     *remaining-=size+1;
     let mut raw=String::new();
     (&mut file).take(size+1).read_to_string(&mut raw).map_err(|e|e.to_string())?;
-    let after=file.metadata().map_err(|e|e.to_string())?;
-    let current=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
-    let same=|a:&fs::Metadata,b:&fs::Metadata|a.dev()==b.dev()&&a.ino()==b.ino()&&a.len()==b.len()&&a.mode()==b.mode()&&a.mtime()==b.mtime()&&a.mtime_nsec()==b.mtime_nsec()&&a.ctime()==b.ctime()&&a.ctime_nsec()==b.ctime_nsec();
-    if raw.len() as u64!=size||!current.is_file()||current.file_type().is_symlink()||!same(&before,&after)||!same(&before,&current){return Err("Desktop observation changed during reading.".into());}
+    if !path.parent().is_some_and(local_dir)||crate::store_inventory::validate_file_mount(path).is_err()||raw.len() as u64!=size||!crate::regular_file_unchanged(path,&file,&before){return Err("Desktop observation changed during reading.".into());}
     Ok(raw)
 }
 pub(super) fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{

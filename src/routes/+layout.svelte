@@ -5,7 +5,7 @@
   import {resumeOrdinaryInstallWatches,stopOrdinaryInstallWatches} from "#lib/ordinaryInstallWatch";
   import { onMount, untrack, tick } from "svelte";
   import { startCatalogScheduler } from "#lib/sharedCatalogStore";
-  import {isPermissionGranted as catalogNotificationPermission,sendNotification as sendCatalogNotification} from "@tauri-apps/plugin-notification";
+  import {isPermissionGranted as catalogNotificationPermission} from "@tauri-apps/plugin-notification";
   import { localSubscriptions } from "#lib/sharedCatalog";
   import { getSyncConfig, startSyncScheduler,syncBusy } from "#lib/gistSync.svelte";
   import { syncIdentity } from "#lib/gistSync";
@@ -108,7 +108,7 @@
   });
   $effect(()=>{if(syncReady&&!closing&&syncKey&&isSettingsFileValid())return untrack(()=>startSyncScheduler(error=>showSnackbar(String(error),6000,"error")));});
   const catalogRefreshEnabled=$derived(localSubscriptions(getSettings().plugins.sharedCatalogs).some(row=>!row.paused&&(row.location.kind==="public"||!!row.credentialScope)));
-  $effect(()=>{if(syncReady&&!closing&&catalogRefreshEnabled&&isSettingsFileValid())return untrack(()=>startCatalogScheduler(error=>showSnackbar(String(error),6000,"error"),{allowed:catalogNotificationPermission,send:async count=>{await sendCatalogNotification({title:"Updainium catalogs",body:`${count} new catalog entries are available for review.`});}}));});
+  $effect(()=>{if(syncReady&&!closing&&catalogRefreshEnabled&&isSettingsFileValid())return untrack(()=>startCatalogScheduler(error=>showSnackbar(String(error),6000,"error"),{allowed:catalogNotificationPermission}));});
 
   async function copyErrorMessage(): Promise<void> {
     try {

@@ -1,7 +1,7 @@
 use std::{path::{Path,PathBuf}, process::{Command,Stdio,ExitCode}};
 use updainium_lib::{external::{self,Cli}, external_store, package_managers, headless_check, automation_runner};
 
-const HELP: &str = "Updainium CLI\n  list|updates|status [--json]\n  history [--id ID] [--json]\n  local-inventory [--json]\n  check --all|--favorites|--id ID [--json] (built-in direct and native sources, GUI closed)\n  automation-tick [--json] (owned scheduler only)\n  capabilities [--json]\n  managers [--json]\n  manager-version MANAGER\n  manager-installed MANAGER\n  manager-updates MANAGER\n  manager-search MANAGER QUERY\n  manager-search-many MANAGER[,MANAGER...] QUERY [--json]\n  manager-check-update MANAGER SOURCE SCOPE ID [--variant VARIANT] [--repository REPO] [--json]\n  manager-resolve MANAGER SOURCE ID\n  open|library|settings|queue-review\n  queue-pause|queue-resume|queue-cancel\n  queue-skip|migration-review --id ID\n  add|install [HTTPS_REPO]\n  catalog|subscribe-catalog HTTPS_JSON_URL (review in GUI)\n  search [QUERY]\n  refresh|review [--all|--id ID]\n  launch|remove|update|rollback|open-folder --id ID\n  install-tracked|uninstall|repair --id ID\n  release-history --id ID\n  release-review --id ID --tag TAG\n  pin|skip|unskip --id ID --version VERSION\n  unpin --id ID\n  native-track PACKAGE_IDENTITY_JSON\n  native-install|native-update|native-uninstall --id ID\n  protocol-status [--json] | register-protocol (Windows)\n  --version | --help\nEnvironment: UPDAINIUM_CONFIG_DIR (read-only config override), UPDAINIUM_GUI (absolute GUI executable override).";
+const HELP: &str = "Updainium CLI\n  list|updates|status [--json]\n  history [--id ID] [--json]\n  local-inventory [--json]\n  check --all|--favorites|--id ID [--json] (built-in direct and native sources, GUI closed)\n  automation-tick [--json] (owned scheduler only)\n  capabilities [--json]\n  managers [--json]\n  manager-version MANAGER\n  manager-installed MANAGER\n  manager-updates MANAGER\n  manager-search MANAGER QUERY\n  manager-search-many MANAGER[,MANAGER...] QUERY [--json]\n  manager-check-update MANAGER SOURCE SCOPE ID [--variant VARIANT] [--repository REPO] [--json]\n  manager-resolve MANAGER SOURCE ID\n  open|library|settings|queue-review\n  queue-pause|queue-resume|queue-cancel\n  queue-skip|migration-review --id ID\n  add|install [HTTPS_REPO]\n  catalog|subscribe-catalog HTTPS_JSON_URL (review in GUI)\n  search [QUERY]\n  refresh|review [--all|--id ID]\n  launch|remove|update|rollback|open-folder --id ID\n  install-tracked|uninstall|repair --id ID\n  release-history --id ID\n  release-review --id ID --tag TAG\n  pin|skip|unskip --id ID --version VERSION\n  unpin --id ID\n  native-track PACKAGE_IDENTITY_JSON\n  native-install|native-update|native-uninstall --id ID\n  protocol-status [--json] | register-protocol (Windows)\n  --licenses | --version | --help\nEnvironment: UPDAINIUM_CONFIG_DIR (read-only config override), UPDAINIUM_GUI (absolute GUI executable override).";
 
 fn distinct_gui(path: &Path, current: &Path) -> bool {
     if !path.is_absolute() || !path.is_file() { return false; }
@@ -130,15 +130,29 @@ fn live_manager_directory()->Result<PathBuf,String>{
     }
     external_store::config_dir()
 }
-fn manager_query(manager:&str,request:package_managers::ManagerQuery)->Result<(),String>{
-    let result=package_managers::manual::query_one(&live_manager_directory()?,manager,request)?;
-    println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"result":result}));
-    Ok(())
+fn manager_query_result(result:package_managers::QueryResult)->(u8,serde_json::Value){
+    let code=if result.truncated{5}else{0};
+    (code,serde_json::json!({"apiVersion":external::API_VERSION,"result":result}))
+}
+fn manager_query(manager:&str,request:package_managers::ManagerQuery)->ExitCode{
+    match live_manager_directory().and_then(|directory|package_managers::manual::query_one(&directory,manager,request)){
+        Ok(result)=>{let (code,data)=manager_query_result(result);println!("{data}");ExitCode::from(code)}
+        Err(error)=>{eprintln!("{error}");ExitCode::from(4)}
+    }
 }
 
+#[cfg(windows)]
+#[path="../binary_identity.rs"]
+mod binary_identity;
+#[cfg(windows)]
+binary_identity::embed_identity!("cli");
+
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    std::hint::black_box(&BINARY_IDENTITY);
     let args: Result<Vec<_>,_> = std::env::args_os().skip(1).map(|a|a.into_string()).collect();
     let Ok(args) = args else { eprintln!("Arguments must be valid Unicode."); return ExitCode::from(2); };
+    if args.len()==1 && args[0]=="--licenses" { print!("{}",updainium_lib::license_notices());return ExitCode::SUCCESS; }
     let command = match external::parse_cli(&args) {
         Ok(cmd) => cmd,
         Err(err) => { eprintln!("{err}"); return ExitCode::from(2); }
@@ -147,7 +161,7 @@ fn main() -> ExitCode {
         Cli::Help => println!("{HELP}"),
         Cli::Version => println!("{}",env!("CARGO_PKG_VERSION")),
         Cli::Capabilities => println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"appVersion":env!("CARGO_PKG_VERSION"),
-            "scheme":"updainium","readOnly":["list","updates","status","history","local-inventory","managers","manager-version","manager-installed","manager-updates","manager-search","manager-search-many","manager-check-update","manager-resolve"],"interactive":["open","library","queue-review","queue-pause","queue-resume","queue-cancel","queue-skip","migration-review","catalog","subscribe-catalog","add","search","refresh","review","launch","remove","update","rollback","open-folder","release-history","release-review","pin","unpin","skip","unskip","install-tracked","uninstall","repair","settings","native-track","native-install","native-update","native-uninstall"],
+            "scheme":"updainium","readOnly":["licenses","list","updates","status","history","local-inventory","managers","manager-version","manager-installed","manager-updates","manager-search","manager-search-many","manager-check-update","manager-resolve"],"interactive":["open","library","queue-review","queue-pause","queue-resume","queue-cancel","queue-skip","migration-review","catalog","subscribe-catalog","add","search","refresh","review","launch","remove","update","rollback","open-folder","release-history","release-review","pin","unpin","skip","unskip","install-tracked","uninstall","repair","settings","native-track","native-install","native-update","native-uninstall"],
             "liveCheck":{"command":"check","scopes":["all","favorites","id"],"sources":["native","builtin-direct"],"requiresClosedGui":true,"installs":false},"automationTick":{"command":"automation-tick","requiresOwnedScheduler":true},"portable":cfg!(any(windows,target_os="linux",target_os="macos")),"portableFormats":if cfg!(windows){vec!["zip","standalone-exe"]}else if cfg!(target_os="linux"){vec!["appimage","zip","tar.gz"]}else if cfg!(target_os="macos"){vec!["zip-app","dmg-app"]}else{vec![]},"protocolRegistration":cfg!(windows),"requiresConfirmation":["queue-pause","queue-resume","queue-cancel","queue-skip","pin","unpin","skip","unskip","launch","remove","update","rollback","open-folder","install-tracked","uninstall","repair","native-track","native-install","native-update","native-uninstall"],"directExecutable":true})),
         Cli::ProtocolStatus | Cli::RegisterProtocol => {
             match protocol_command(matches!(command,Cli::RegisterProtocol)) {
@@ -166,11 +180,11 @@ fn main() -> ExitCode {
                 Err(error)=>{eprintln!("{error}");return ExitCode::from(4);}
             }
         },
-        Cli::ManagerVersion(manager) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Version) {eprintln!("{error}");return ExitCode::from(4);},
-        Cli::ManagerInstalled(manager) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Installed) {eprintln!("{error}");return ExitCode::from(4);},
-        Cli::ManagerUpdates(manager) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Updates) {eprintln!("{error}");return ExitCode::from(4);},
-        Cli::ManagerResolve(manager,source,id) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Resolve{id,source}) {eprintln!("{error}");return ExitCode::from(4);},
-        Cli::ManagerSearch(manager,query) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Search{query}) {eprintln!("{error}");return ExitCode::from(4);},
+        Cli::ManagerVersion(manager) => return manager_query(&manager,package_managers::ManagerQuery::Version),
+        Cli::ManagerInstalled(manager) => return manager_query(&manager,package_managers::ManagerQuery::Installed),
+        Cli::ManagerUpdates(manager) => return manager_query(&manager,package_managers::ManagerQuery::Updates),
+        Cli::ManagerResolve(manager,source,id) => return manager_query(&manager,package_managers::ManagerQuery::Resolve{id,source}),
+        Cli::ManagerSearch(manager,query) => return manager_query(&manager,package_managers::ManagerQuery::Search{query}),
         Cli::ManagerSearchMany(managers,term) => {
             match live_manager_directory().and_then(|directory|package_managers::manual::search_many(&directory,&managers,&term)){
                 Ok(results)=>{let partial=results.iter().any(|row|row.incomplete());println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"state":if partial{"partial"}else{"ok"},"results":results}));if partial{return ExitCode::from(5);}},
@@ -222,4 +236,23 @@ fn main() -> ExitCode {
         },
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod manager_query_exit_tests {
+    use super::*;
+    #[test]
+    fn complete_and_truncated_results_keep_the_same_json_contract(){
+        for manager in ["winget","ext-fixture"] {
+            for truncated in [false,true] {
+                let result=package_managers::QueryResult{manager:manager.into(),version:None,packages:vec![],truncated};
+                let (code,data)=manager_query_result(result);
+                assert_eq!(code,if truncated{5}else{0});
+                assert_eq!(data["apiVersion"],external::API_VERSION);
+                assert_eq!(data["result"]["manager"],manager);
+                assert_eq!(data["result"]["truncated"],truncated);
+                assert_eq!(data["result"]["packages"],serde_json::json!([]));
+            }
+        }
+    }
 }

@@ -42,3 +42,13 @@ Only on explicit publication authorization:
 - The publisher checks the manifests, original artifact bytes, exact two release assets, tag and latest stable readback. Existing tags/assets are immutable. If a matching draft exists after an interrupted release, resume publication without rebuilding. Manual GUI acceptance and real self-update remain separate audit criteria.
 
 Publication files: Updainium_x64_portable.zip and SHA256SUMS. Binaries are unsigned. The older v2.0.1 compatibility alias remains historical; do not mutate it. Website/Pages publication is separate in `.github/workflows/pages.yml`: master-only static source, successful publisher completion or relevant site changes, no application tests/build. Exact merged release refs are retired only after ancestry, head and open-PR checks; historical branch cleanup is documented in docs/legacy-retirement.md. All retired duplicate application workflows remain removed.
+
+## Reviewed release toolchain
+
+The Windows producer pins Node.js 24.23.0 and Rust 1.100.1 (rustc commit 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf), with npm 11.21.3 verified on native/build jobs. These are the observed successful versions in [the previous producer run](https://github.com/lgg/Updainium/actions/runs/49070516978), not an arbitrary moving stable alias. The runner reports its image identity and exact compiler/runtime; action implementations are SHA-pinned. A deliberate toolchain revision changes the affected job recipe and requires compatible evidence. The compile-only script is separate from the packaging script: changing ZIP assembly does not by itself invalidate the raw binary input fingerprint. Native probes and coverage remain within the single native verification stage.
+
+The dependency stage is independent of application/native tests and compilation. Publication additionally requires a successful exact-lock advisory/license inventory from the previous 24 hours. An expired security proof is refreshed through the same candidate producer without rebuilding compatible binaries; unknown advisories or unreviewed licenses block release. See [dependency security](docs/dependency-security.md).
+
+### Offline distribution notices
+
+The Windows compile stage collects local locked dependency notices and the pinned fxtranslate source provenance before embedding the bundle in both binaries. The exact ZIP integration checks the offline CLI notice output. No extra entry is added to the three-file ZIP. Unknown license texts or an incomplete bundle block distribution. GUI export and independent live-device verification remain separate from the automated CLI test. Security evidence must still be fresh at publication, not just at preflight.

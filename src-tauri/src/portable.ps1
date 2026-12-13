@@ -120,7 +120,7 @@ function Same-Source([string]$left, [string]$right) {
     }
     return $left -ceq $right
 }
-function Read-Manifest([string]$root) {
+function Read-Manifest([string]$root,[string]$expectedDirectoryKey=$key) {
     $item = Check-Item $root
     if (!$item) { return $null }
     if (!$item.PSIsContainer) { Fail 'The installation path is not a folder.' }
@@ -134,7 +134,7 @@ function Read-Manifest([string]$root) {
     if (!$manifestItem -or $manifestItem.PSIsContainer -or $manifestItem.Length -gt 16MB) { Fail 'Invalid or oversized portable manifest.' }
     $m = (Read-BoundedText $file 16MB) | ConvertFrom-Json
     $sameSource = if ($m.sourceUrl) { Same-Source $m.sourceUrl $inputData.sourceUrl } else { $m.sourceId -ceq $inputData.sourceId }
-    if ($m.schema -ne 1 -or !$sameSource -or ($m.directoryKey -and $m.directoryKey -cne $key)) {
+    if ($m.schema -ne 1 -or !$sameSource -or ($m.directoryKey -and $m.directoryKey -cne $expectedDirectoryKey)) {
         Fail 'The folder belongs to a different portable application or installation path.'
     }
     if ([bool]$m.version -ne [bool]$m.executable) { Fail 'Invalid portable manifest version.' }
@@ -278,25 +278,109 @@ function Choose-Executable([string]$root, [string]$requested, $old) {
     if (!$examples) { Fail 'No EXE found in the ZIP archive.' }
     Fail "No unique EXE found. Specify the executable path relative to the extracted folder. Candidates: $examples"
 }
-function Running-Processes([string]$root) {
+function Initialize-ProcessPath {
+    if ('Updainium.ProcessPath' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace Updainium {
+    public static class ProcessPath {
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint size, uint flags);
+        public static string Final(string path) {
+            using (var file = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+                if (file.IsInvalid) return null;
+                var output = new StringBuilder(32768);
+                uint length = GetFinalPathNameByHandleW(file, output, (uint)output.Capacity, 0);
+                if (length == 0 || length >= output.Capacity) return null;
+                string result = output.ToString();
+                return result.StartsWith(@"\\?\") ? result.Substring(4) : result;
+            }
+        }
+    }
+}
+'@
+}
+function Known-ProcessNames([string]$root,[string]$expectedDirectoryKey=$key) {
+    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    if (!(Check-Item $root)) { return ,$names }
+    if (Check-Item (Join-Path $root $marker)) {
+        $manifest = Read-Manifest $root $expectedDirectoryKey
+        foreach ($entry in @($manifest.files)) {
+            $name = [IO.Path]::GetFileName([string]$entry.path)
+            if ($name -match '\.exe$') { $null = $names.Add($name) }
+        }
+    } else {
+        foreach ($entry in @(Safe-Tree $root | Where-Object { $_.Extension -ieq '.exe' })) {
+            $null = $names.Add($entry.Name)
+        }
+    }
+    return ,$names
+}
+# Classify a single process using reviewed names only for unresolved identity.
+# A same-name executable at a confirmed different path is not a match.
+function Classify-PortableProcess([string]$root,[string]$canonicalRoot,$names,[string]$name,[string]$path,[scriptblock]$resolve) {
+    $plausible = $names.Contains($name)
+    if (!$plausible -and $name -match '^(.{1,6})~[0-9]+\.exe$') {
+        $prefix = $Matches[1]
+        $plausible = @($names | Where-Object { (($_ -replace '[^a-zA-Z0-9.]','')).StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+    }
+    if (!$path) { if ($plausible) { return 'unknown' } else { return 'unrelated' } }
+    $normalized = $path
+    if ($normalized.StartsWith('\\?\')) { $normalized = $normalized.Substring(4) }
+    if ($normalized.StartsWith($root + '\',[StringComparison]::OrdinalIgnoreCase) -or
+        $normalized.StartsWith($canonicalRoot + '\',[StringComparison]::OrdinalIgnoreCase)) { return 'running' }
+    # Resolve known executable names and short/device aliases using a read-only
+    # native handle. Do not equate inaccessible identity with confirmed absence.
+    if (!$plausible -and $normalized -notmatch '~[0-9]+' -and $normalized -match '^[A-Za-z]:\\') { return 'unrelated' }
+    $resolved = & $resolve $path
+    if (!$resolved) { if ($plausible) { return 'unknown' } else { return 'unrelated' } }
+    if ($resolved.StartsWith($canonicalRoot + '\',[StringComparison]::OrdinalIgnoreCase)) { return 'running' }
+    return 'unrelated'
+}
+function Running-Processes([string]$root,[string]$expectedDirectoryKey=$key) {
+    Initialize-ProcessPath
+    $canonicalRoot = $root
+    if (Check-Item $root) {
+        $canonicalRoot = [Updainium.ProcessPath]::Final($root)
+        if (!$canonicalRoot) { Fail 'Cannot confirm the managed process root identity.' }
+    }
+    $names = Known-ProcessNames $root $expectedDirectoryKey
     Add-Type -AssemblyName System.Management
     $searcher = [System.Management.ManagementObjectSearcher]::new('SELECT Name, ExecutablePath, ProcessId FROM Win32_Process')
+    $searcher.Options.Timeout = [TimeSpan]::FromSeconds(5)
+    $known = New-Object 'System.Collections.Generic.List[object]'
+    $unknown = $false
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $count = 0
     try {
         $processes = $searcher.Get()
         try {
             foreach ($process in $processes) {
                 try {
+                    $count++
+                    if ($count -gt 32768 -or $clock.Elapsed.TotalSeconds -gt 10) { Fail 'Portable process inventory incomplete.' }
                     $path = [string]$process['ExecutablePath']
-                    if ($path -and $path.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) {
-                        [PSCustomObject]@{ name = [string]$process['Name']; path = $path; id = [uint32]$process['ProcessId'] }
-                    }
+                    $name = [string]$process['Name']
+                    $state = Classify-PortableProcess $root $canonicalRoot $names $name $path { param($value) [Updainium.ProcessPath]::Final($value) }
+                    if ($state -eq 'running') {
+                        $observed = [Updainium.ProcessPath]::Final($path)
+                        if (!$observed) { $observed = $path }
+                        $known.Add([PSCustomObject]@{ name = $name; path = $observed; id = [uint32]$process['ProcessId'] })
+                    } elseif ($state -eq 'unknown') { $unknown = $true }
                 } finally { $process.Dispose() }
             }
         } finally { $processes.Dispose() }
     } finally { $searcher.Dispose() }
+    if ($unknown -and !$known.Count) { Fail 'Cannot confirm that the managed portable application is stopped; a possible process has an inaccessible executable path.' }
+    $known
 }
-function Assert-Stopped([string]$root) {
-    $running = @(Running-Processes $root)
+function Assert-Stopped([string]$root,[string]$expectedDirectoryKey=$key) {
+    $running = @(Running-Processes $root $expectedDirectoryKey)
     if ($running.Count) { Fail "Close the portable application before modifying it: $($running[0].name)" }
 }
 function Remove-OwnedTree([string]$root) {
@@ -879,8 +963,7 @@ function Reclaim-ReadPlan([string]$path) {
     }finally{$stream.Dispose()}
 }
 function Reclaim-Manifest([string]$target,[string]$destKey) {
-    $key=$destKey
-    return Read-Manifest $target
+    return Read-Manifest $target $destKey
 }
 function Reclaim-ValidatePlan($planned,[string]$root,[string]$backup,[string]$dest,[string]$destKey) {
     if($planned.Count -lt 1 -or $planned.Count -gt 32){Fail 'Invalid relocation recovery tree count.'}
@@ -935,7 +1018,8 @@ function Reclaim-ValidatePlan($planned,[string]$root,[string]$backup,[string]$de
         }
         if(!$markerSeen -or $fileCount -ne $owned.Count){Fail 'Incomplete package ownership evidence.'}
         Move-Verify $item.target $item
-        Assert-Stopped $item.target
+        # Destination manifests are bound to the destination key, not the original path.
+        Assert-Stopped $item.target $destKey
     }
 }
 function Reclaim-Subset([string]$folder,$item,[bool]$partial) {
@@ -1035,7 +1119,7 @@ function Reclaim-Managed([string]$root,[string]$backup){
         foreach($item in $planned){
             $quarantine=Join-Path $parent ('.updainium-reclaim-'+$key+'-'+$destKey+'-'+$item.index)
             Reclaim-CheckCatalog $root $dest
-            Move-Verify $item.target $item;Assert-Stopped $item.target
+            Move-Verify $item.target $item;Assert-Stopped $item.target $destKey
             $moved=Join-Path $stage ('reclaim.moved-'+$item.index)
             $renamed=[bool](Check-Item $moved)
             if($renamed -and (Reclaim-Read $moved 128) -cne $record.revision){Fail 'Invalid recovery move receipt.'}

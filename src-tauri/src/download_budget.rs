@@ -5,14 +5,21 @@ pub(crate) const MAX_ASSET_BYTES:u64=8*1024*1024*1024;
 const MAX_CACHE_BYTES:u64=32*1024*1024*1024;
 const RESERVE_BYTES:u64=512*1024*1024;
 const ACTIVE_LIMIT:Duration=Duration::from_secs(2*60*60);
-pub(crate) struct ActiveClock{start:Instant,paused:Option<Instant>,excluded:Duration}
+pub(crate) fn configured_limit(root:&serde_json::Value,prefetch:bool)->Duration{
+    let key=if prefetch{"prefetchMinutes"}else{"foregroundMinutes"};
+    let choices:&[u64]=if prefetch{&[1,3,5,10,15]}else{&[15,30,60,120]};
+    let minutes=root["plugins"]["downloadBudget"][key].as_u64().filter(|v|choices.contains(v)).unwrap_or(if prefetch{3}else{120});
+    Duration::from_secs(minutes*60)
+}
+pub(crate) struct ActiveClock{start:Instant,paused:Option<Instant>,excluded:Duration,limit:Duration}
 impl ActiveClock{
-    pub(crate) fn new(now:Instant)->Self{Self{start:now,paused:None,excluded:Duration::ZERO}}
+    pub(crate) fn new(now:Instant)->Self{Self{start:now,paused:None,excluded:Duration::ZERO,limit:ACTIVE_LIMIT}}
+    pub(crate) fn set_limit(&mut self,limit:Duration){self.limit=limit.min(ACTIVE_LIMIT);}
     pub(crate) fn pause(&mut self,now:Instant){if self.paused.is_none(){self.paused=Some(now);}}
     pub(crate) fn resume(&mut self,now:Instant){if let Some(at)=self.paused.take(){self.excluded+=now.saturating_duration_since(at);}}
     pub(crate) fn check(&self,now:Instant)->Result<(),String>{
         let active=self.paused.unwrap_or(now).saturating_duration_since(self.start).saturating_sub(self.excluded);
-        if active>=ACTIVE_LIMIT{Err("Active download deadline exceeded; resume from the last durable checkpoint.".into())}else{Ok(())}
+        if active>=self.limit{Err("Active download deadline exceeded; resume from the last durable checkpoint.".into())}else{Ok(())}
     }
 }
 pub(crate) fn file_limit(directory:&Path,partial:&Path)->Result<u64,String>{
@@ -55,12 +62,28 @@ fn available(directory:&Path)->Result<u64,String>{
 #[cfg(not(any(unix,windows)))]
 fn available(_: &Path)->Result<u64,String>{Err("Free-space review is unavailable on this platform.".into())}
 pub(crate) fn check_space(directory:&Path,next:u64)->Result<(),String>{
-    if available(directory)?.saturating_sub(RESERVE_BYTES)<next{return Err("Insufficient installer-cache disk space; review Storage before retrying.".into());}
+    check_available(available(directory)?,next)
+}
+fn check_available(free:u64,next:u64)->Result<(),String>{
+    if free.saturating_sub(RESERVE_BYTES)<next{return Err("Insufficient installer-cache disk space; review Storage before retrying.".into());}
     Ok(())
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn configured_limits_and_disk_reserve_are_bounded(){
+        let mut root=serde_json::json!({"plugins":{"downloadBudget":{"foregroundMinutes":15,"prefetchMinutes":5}}});
+        assert_eq!(configured_limit(&root,false),Duration::from_secs(900));
+        assert_eq!(configured_limit(&root,true),Duration::from_secs(300));
+        root["plugins"]["downloadBudget"]["foregroundMinutes"]=999.into();
+        assert_eq!(configured_limit(&root,false),ACTIVE_LIMIT);
+        let start=Instant::now();let mut clock=ActiveClock::new(start);clock.set_limit(Duration::from_secs(60));
+        clock.pause(start+Duration::from_secs(20));clock.resume(start+Duration::from_secs(80));
+        assert!(clock.check(start+Duration::from_secs(119)).is_ok());
+        assert!(clock.check(start+Duration::from_secs(120)).is_err());
+        assert!(check_available(RESERVE_BYTES+1,1).is_ok());
+        assert!(check_available(RESERVE_BYTES,1).is_err());
+    }
     #[test]fn size_limits_apply_without_content_length_and_to_resumed_total(){
         assert!(check_size(100,101,None).is_err());
         assert!(check_size(100,20,Some(101)).is_err());

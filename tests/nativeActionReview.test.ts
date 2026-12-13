@@ -119,3 +119,15 @@ test("revision-aware status cannot certify incomplete or contradictory updates",
  assert.equal(nativeVersionState({...app,version:"2",nativeTargetRevision:"123"},"1"),"installed");
  assert.equal(nativeVersionState({...app,nativeTargetRevision:"bad"},"1"),"installed");
 });
+
+import {historyEntry,normalizeHistory} from "../src/lib/operationHistory.ts";
+test("Flatpak and Snap uninstall bind only the current exact revision and preserve it in history",()=>{
+ for(const row of [{identity:{manager:"snap",id:"curl",source:"snap",scope:"system"} as const,from:"123",changed:"124"},{identity:{manager:"flatpak",id:"org.example.App",source:"flathub",scope:"user",variant:"x86_64/stable"} as const,from:"a".repeat(64),changed:"b".repeat(64)}]){
+  const app:TrackedSource={...source,packageIdentity:row.identity,nativeInstalledRevision:row.from,nativeTargetRevision:row.changed};
+  const plan=reviewNativeAction(app,state,"uninstall");assert.equal(plan?.expectedRevision,row.from);assert.equal(plan?.targetRevision,undefined);
+  assert.notEqual(reviewNativeAction({...app,nativeInstalledRevision:row.changed},state,"uninstall")?.key,plan?.key);
+  assert.equal(reviewNativeAction({...app,nativeInstalledRevision:undefined},state,"uninstall"),undefined);
+  const entry=historyEntry(app,"uninstall","reconciliation-required","1");assert.equal(entry.fromRevision,row.from);assert.equal(entry.toRevision,undefined);
+  assert.equal(normalizeHistory([entry])[0].fromRevision,row.from);
+ }
+});

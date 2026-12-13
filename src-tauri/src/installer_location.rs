@@ -168,7 +168,7 @@ mod windows{
         assert!(!same_or_ancestor(system,Path::new(r"C:\WindowsApps")));
         assert!(!same_or_ancestor(system,Path::new(r"D:\Windows")));
     }
-    pub(super) fn open(path:&Path,property:&str,raw_location:&str,verify:impl FnOnce()->Result<(),String>)->Result<(),String>{
+    pub(super) fn command(path:&Path,property:&str,raw_location:&str,verify:impl FnOnce()->Result<(),String>)->Result<Command,String>{
         let path=dos_path(path)?;let location=validate_location(raw_location)?;
         let capability=inspect(&path)?;
         if !capability.properties.iter().any(|p|p==property){return Err("Installer location capability changed; review again.".into());}
@@ -187,8 +187,8 @@ mod windows{
         };
         verify()?;
         if validate_location(raw_location)?!=location{return Err("Installation location changed after review.".into());}
-        let mut child=command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e|format!("Could not open installer with preferred location: {e}"))?;
-        std::thread::spawn(move||{let _=child.wait();});Ok(())
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        Ok(command)
     }
 }
 #[tauri::command]
@@ -206,24 +206,46 @@ pub async fn inspect_installer_location(app:tauri::AppHandle,path:String,sha256:
 #[tauri::command]
 pub async fn open_installer_with_location(app:tauri::AppHandle,path:String,sha256:String,source_id:String,source_url:String,version:String,asset_url:String,file_name:String,expected_sha256:Option<String>,historical:Option<bool>,property:String,location:String)->Result<(),String>{
     #[cfg(windows)]{
+        use std::sync::{Arc,atomic::AtomicBool};
+        let cancelled=Arc::new(AtomicBool::new(false));
+        let _cancel_on_drop=crate::request_registry::CancelOnDrop(cancelled.clone());
+        let (started,waiter)=tokio::sync::oneshot::channel::<Result<(),String>>();
         tauri::async_runtime::spawn_blocking(move||{
-        let _admission=crate::admit_gui_mutation(&app)?;
-            let state=app.state::<crate::DownloadsState>();let _guard=state.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
-            let directory=app.path().app_cache_dir().map_err(|e|e.to_string())?;
-            let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-            let reviewed_id=require_initial_location(&config,&source_id,&source_url,&location)?;
-            let (installer,_verified)=crate::verify_cached_installer(&directory,Path::new(&path),&sha256)?;
-            let name=installer.file_name().and_then(|v|v.to_str()).ok_or("Invalid installer filename.")?;
-            let proof=crate::historical_proof(&app,&config,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),historical.unwrap_or(false))?;
-            crate::require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),&sha256,proof.as_ref())?;
-            let published=crate::normalize_expected_sha256(expected_sha256.clone())?;
-            let (_,signature_policy)=crate::signature::require_release(&config,&source_id,&source_url,&version,&asset_url,&file_name,published.as_deref(),&installer)?;
-            windows::open(&installer,&property,&location,||{
-                if require_initial_location(&config,&source_id,&source_url,&location)?!=reviewed_id{return Err("Reviewed installation identity changed.".into());}
-                crate::require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256,&sha256,proof.as_ref())?;
-                crate::signature::require_same_policy(&config,&source_id,&signature_policy)
-            })
-        }).await.map_err(|_|"Installer launch worker failed.".to_owned())?
+            let mut started=Some(started);
+            let result=(||->Result<(),String>{
+                let _admission=crate::admit_gui_mutation(&app)?;
+                let state=app.state::<crate::DownloadsState>();
+                let _transfer=state.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
+                let _operation=crate::ordinary_process::admit()?;
+                let directory=app.path().app_cache_dir().map_err(|e|e.to_string())?;
+                let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+                let reviewed_id=require_initial_location(&config,&source_id,&source_url,&location)?;
+                let (installer,verified)=crate::verify_cached_installer(&directory,Path::new(&path),&sha256)?;
+                let name=installer.file_name().and_then(|v|v.to_str()).ok_or("Invalid installer filename.")?;
+                let proof=crate::historical_proof(&app,&config,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),historical.unwrap_or(false))?;
+                crate::require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),&sha256,proof.as_ref())?;
+                let published=crate::normalize_expected_sha256(expected_sha256.clone())?;
+                let (_,signature_policy)=crate::signature::require_release(&config,&source_id,&source_url,&version,&asset_url,&file_name,published.as_deref(),&installer)?;
+                let settings=crate::SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
+                let command=windows::command(&installer,&property,&location,||{
+                    if require_initial_location(&config,&source_id,&source_url,&location)?!=reviewed_id{return Err("Reviewed installation identity changed.".into());}
+                    crate::require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256,&sha256,proof.as_ref())?;
+                    crate::signature::require_same_policy(&config,&source_id,&signature_policy)
+                })?;
+                let owned=crate::ordinary_process::spawn(&config,&source_id,"installer",&version,command,&cancelled)?;
+                let launch_result=owned.launch_result();
+                drop(settings);drop(verified);
+                if let Some(reply)=started.take(){let _=reply.send(launch_result);}
+                // The worker retains the cache and mutation lease until the
+                // actual child exits; a lost IPC receiver never releases it.
+                owned.wait(&config)?;
+                Ok(())
+            })();
+            if let Some(reply)=started.take(){let _=reply.send(result);}
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(120),waiter).await
+            .map_err(|_|"Installer launch observation timed out; review pending operations before retrying.".to_owned())?
+            .map_err(|_|"Installer launch worker failed.".to_owned())?
     }
     #[cfg(not(windows))]{let _=(app,path,sha256,source_id,source_url,version,asset_url,file_name,expected_sha256,historical,property,location);Err("Installer location requests are unavailable on this platform.".into())}
 }

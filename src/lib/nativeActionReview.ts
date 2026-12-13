@@ -33,10 +33,11 @@ export function reviewNativeAction(source:TrackedSource,state:NativeObservationS
   if(kind==="install"){
     if(installed!==null||!nativeInstallAllowed(source))return;
   }else if(!installed)return;
-  const revisionBound=kind==="update"&&["flatpak","snap"].includes(identity.manager);
+  const revisionBound=kind!=="install"&&["flatpak","snap"].includes(identity.manager);
   const expectedRevision=revisionBound?source.nativeInstalledRevision:undefined;
-  const targetRevision=revisionBound?source.nativeTargetRevision:undefined;
-  if(revisionBound&&(!nativeRevisionValid(identity.manager,expectedRevision)||!nativeRevisionValid(identity.manager,targetRevision)||expectedRevision===targetRevision))return;
+  const targetRevision=revisionBound&&kind==="update"?source.nativeTargetRevision:undefined;
+  if(revisionBound&&!nativeRevisionValid(identity.manager,expectedRevision))return;
+  if(revisionBound&&kind==="update"&&(!nativeRevisionValid(identity.manager,targetRevision)||expectedRevision===targetRevision))return;
   if(kind==="update"&&(!source.releaseCheckSucceeded||!nativeReviewedVersionValid(identity,kind,"target",source.version)||(!revisionBound&&source.version===installed)||!nativeUpdateAllowed(identity,source,source.version)))return;
   const target=kind==="update"?source.version:undefined;
   const options=source.nativeOptions?{...source.nativeOptions}:undefined;

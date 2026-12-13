@@ -83,7 +83,7 @@ export function removeTrackedSource(current:Settings,id:string,expectedUrl:strin
   }
   if(record(plugins.updateChecks)){
     const checks={...plugins.updateChecks};
-    for(const key of ["apps","attempts","notified"]){
+    for(const key of ["apps","attempts","notified","notificationIntents"]){
       if(record(checks[key])){const values={...checks[key]};delete values[id];checks[key]=values;}
     }
     plugins.updateChecks=checks;

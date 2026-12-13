@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {fingerprint,inputIncludes,testGroup,makePlan,publicationReady,eligibleRun,artifactFor,verifyArchive,sameRecipe,latestJobs,workflowPath,legacyWorkflow,suites} from "../scripts/ci-evidence.mjs";
 const blob=(path,c="a")=>({path,type:"blob",mode:"100644",sha:c.repeat(40)});
-const entries=[blob("src/lib/app.ts"),blob("src-tauri/src/lib.rs"),blob("package.json"),blob("package-lock.json"),blob("src-tauri/Cargo.lock"),blob("README.md"),blob("docs/audit.md"),blob("site/index.html"),blob("tests/feature.test.ts"),blob("tests/releaseWorkflow.test.mjs"),blob("tests/site.test.mjs"),blob("tests/portable-windows.ps1"),blob("tests/external-cli-windows.ps1"),blob("tests/ghost-zip-integration.ps1"),blob("scripts/package-windows-portable.ps1"),blob("scripts/release-artifacts.mjs"),blob("scripts/ci-evidence.mjs"),{...blob(workflowPath),sha:legacyWorkflow},blob(".github/audit-ci-request.json")];
+const entries=[blob("src/lib/app.ts"),blob("src-tauri/src/lib.rs"),blob("package.json"),blob("package-lock.json"),blob("src-tauri/Cargo.lock"),blob("README.md"),blob("docs/audit.md"),blob("site/index.html"),blob("tests/feature.test.ts"),blob("tests/releaseWorkflow.test.mjs"),blob("tests/site.test.mjs"),blob("tests/portable-windows.ps1"),blob("tests/external-cli-windows.ps1"),blob("tests/ghost-zip-integration.ps1"),blob("scripts/package-windows-portable.ps1"),blob("scripts/compile-windows-portable.ps1"),blob("scripts/release-artifacts.mjs"),blob("scripts/ci-evidence.mjs"),{...blob(workflowPath),sha:legacyWorkflow},blob(".github/audit-ci-request.json")];
 const change=(rows,path)=>rows.map(e=>e.path===path?{...e,sha:"b".repeat(40)}:e);
 const step=name=>({name,conclusion:"success"});
 const job=(name,...steps)=>({name,conclusion:"success",run_attempt:1,completed_at:"2026-01-01T00:01:00Z",started_at:name.startsWith("Integration (")?"2026-01-01T00:02:00Z":"2026-01-01T00:00:00Z",steps:steps.map(step)});
 const run={id:123,workflow_id:451685459,path:workflowPath,event:"push",status:"completed",actor:{login:"lgg"},triggering_actor:{login:"lgg"},head_repository:{full_name:"lgg/Updainium"},head_branch:"release/v2.0.2",head_sha:"e".repeat(40),run_attempt:1};
-const jobs=[job("Verify exact authorized audit candidate"),job("Frontend typecheck and tests","Typecheck frontend","Run JavaScript tests once with coverage"),job("Native Windows tests and safety probes","Execute native tests once with coverage"),job("Compile once and retain exact binaries","Compile Windows x64 only","Preserve compiled binaries before packaging"),job("Package and retain verified portable ZIP","Package verified binaries without compilation","Preserve ZIP before integration tests"),...suites.map(s=>job("Integration ("+s+")","Verify and test exact downloadable ZIP"))];
+const jobs=[job("Verify exact authorized audit candidate"),job("Frontend typecheck and tests","Typecheck frontend","Run JavaScript tests once with coverage"),job("Native Windows tests and safety probes","Execute native tests once with coverage"),job("Compile once and retain exact binaries","Compile Windows x64 only","Preserve compiled binaries before packaging"),job("Package and retain verified portable ZIP","Package verified binaries without compilation","Preserve ZIP before integration tests"),...suites.map(s=>job("Integration ("+s+")","Verify and test exact downloadable ZIP")),{...job("Locked dependency advisory and license evidence","Review complete locked dependency graph","Retain dependency evidence"),completed_at:new Date().toISOString()}];
 const artifacts=[{id:11,name:"updainium-windows-binaries-1",expired:false,size_in_bytes:100,digest:"sha256:"+"a".repeat(64),workflow_run:{id:123,head_sha:run.head_sha}},{id:12,name:"updainium-windows-release-1",expired:false,size_in_bytes:100,digest:"sha256:"+"b".repeat(64),workflow_run:{id:123,head_sha:run.head_sha}}];
 const history=[{run,entries,jobs,artifacts}];
 test("commit, branch and inert authorization metadata are not computation inputs",()=>{
@@ -20,7 +20,13 @@ test("commit, branch and inert authorization metadata are not computation inputs
 test("CI-only test fix never rebuilds or repeats application or Rust tests",()=>{
  const p=makePlan(change(entries,"tests/releaseWorkflow.test.mjs"),history);
  assert.equal(p.contracts,null);assert.equal(p.app,123);assert.equal(p.native,123);
- assert.equal(p.package.id,12);assert.ok(publicationReady(p));
+ assert.equal(p.package.id,12);assert.deepEqual(p.suites,suites);assert.ok(!publicationReady(p));
+ const current=change(entries,"tests/releaseWorkflow.test.mjs");
+ const verified=makePlan(current,[{...history[0],entries:current}]);
+ assert.equal(verified.contracts,123);assert.equal(verified.package.id,12);assert.ok(publicationReady(verified));
+ const failed=jobs.map(j=>j.name==="Frontend typecheck and tests"?{...j,conclusion:"failure",steps:[step("Typecheck frontend"),step("Run application JavaScript tests"),{name:"Run release contract tests",conclusion:"failure"}]}:j);
+ const rejected=makePlan(current,[{...history[0],entries:current,jobs:failed},...history]);
+ assert.equal(rejected.contracts,null);assert.equal(rejected.app,123);assert.equal(rejected.native,123);assert.equal(rejected.package.id,12);assert.ok(!publicationReady(rejected));
 });
 test("real source/dependency change invalidates affected proof",()=>{
  for(const path of ["src/lib/app.ts","src-tauri/src/lib.rs","package-lock.json","src-tauri/Cargo.lock"]){
@@ -87,4 +93,25 @@ test("integration evidence must belong to the selected package attempt",()=>{
 test("a later contract failure cannot erase successful application steps",()=>{
  const failed=jobs.map(j=>j.name==="Frontend typecheck and tests"?{...j,conclusion:"failure"}:j);
  assert.equal(makePlan(entries,[{...history[0],jobs:failed}]).app,123);
+});
+
+test("package-only changes reuse compiled raw binaries but require fresh exact ZIP evidence",()=>{
+ const path="scripts/package-windows-portable.ps1",next=change(entries,path);
+ assert.equal(fingerprint(entries,"build"),fingerprint(next,"build"));
+ assert.notEqual(fingerprint(entries,"package"),fingerprint(next,"package"));
+ const p=makePlan(next,history);assert.equal(p.raw.id,11);assert.equal(p.package,null);
+ const compiler=change(entries,"scripts/compile-windows-portable.ps1");
+ assert.notEqual(fingerprint(entries,"build"),fingerprint(compiler,"build"));
+ assert.equal(makePlan(compiler,history).raw,null);
+});
+
+test("fresh exact dependency evidence is independently required for publication",()=>{
+ const stale=jobs.map(j=>j.name==="Locked dependency advisory and license evidence"?{...j,completed_at:"2020-01-01T00:00:00Z"}:j);
+ const old=makePlan(entries,[{...history[0],jobs:stale}]);assert.equal(old.security,null);assert.equal(old.raw.id,11);assert.equal(old.package.id,12);assert.ok(!publicationReady(old));
+ const missing=makePlan(entries,[{...history[0],jobs:jobs.filter(j=>j.name!=="Locked dependency advisory and license evidence")}]);assert.equal(missing.security,null);assert.ok(!publicationReady(missing));
+ const fresh=makePlan(entries,history);assert.equal(fresh.security,123);
+ assert.ok(publicationReady(fresh,fresh.securityCheckedAt+24*60*60*1000));
+ assert.ok(!publicationReady(fresh,fresh.securityCheckedAt+24*60*60*1000+1));
+ assert.ok(!publicationReady({...fresh,securityCheckedAt:null}));
+ assert.ok(!publicationReady(fresh,fresh.securityCheckedAt-1));
 });

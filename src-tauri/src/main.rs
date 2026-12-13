@@ -1,6 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+#[path="binary_identity.rs"]
+mod binary_identity;
+#[cfg(windows)]
+binary_identity::embed_identity!("gui");
+
 fn main() {
+    #[cfg(windows)]
+    std::hint::black_box(&BINARY_IDENTITY);
     if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--internal-managed-startup")){
         let args=std::env::args_os().skip(2).collect::<Vec<_>>();
         let result=if args.len()==1{args[0].to_str().ok_or("Invalid startup identity.".to_owned()).and_then(updainium_lib::launch_managed_startup)}else{Err("Invalid startup arguments.".into())};

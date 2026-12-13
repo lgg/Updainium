@@ -14,7 +14,7 @@ test("release manifests stay synchronized without pinning a specific release",()
  assert.ok(windowsFeatures);assert.doesNotMatch(windowsFeatures, /","/, "Tauri CLI would rewrite Cargo.toml");
 });
 test("one read-only Windows producer, independent gates and resumable artifact handoff",()=>{
- assert.deepEqual(Object.keys(jobs),["preflight","frontend","native","build","package","integration"]);
+ assert.deepEqual(Object.keys(jobs),["preflight","security","frontend","native","build","package","integration"]);
  assert.match(audit,/branches: \[audit\/fix-29, 'release\/v\*'\]/);
  assert.match(audit,/paths: \[\.github\/audit-ci-request\.json\]/);
  assert.match(audit,/\[verify audit candidate\]/);
@@ -23,7 +23,7 @@ test("one read-only Windows producer, independent gates and resumable artifact h
  assert.match(jobs.preflight,/\$paths\.Count -ne 1 -or \$paths\[0\] -cne '\.github\/audit-ci-request\.json'/);
  assert.match(jobs.preflight,/\$env:GITHUB_REF -cne \('refs\/heads\/release\/v' \+ \$version\)/);
  assert.match(jobs.preflight,/ci-evidence\.mjs plan/);
- assert.deepEqual([...audit.matchAll(/^    runs-on: (.+)$/gm)].map(m=>m[1]),Array(6).fill("windows-2022"));
+ assert.deepEqual([...audit.matchAll(/^    runs-on: (.+)$/gm)].map(m=>m[1]),Array(7).fill("windows-2022"));
  assert.match(audit,/permissions:\n  contents: read\n  actions: read/);
  assert.doesNotMatch(audit,/contents: write|pull-requests: write|publish-windows-release|^  publish:|workflow_dispatch|continue-on-error/m);
  assert.match(jobs.frontend,/--fail-on-warnings/);
@@ -31,15 +31,22 @@ test("one read-only Windows producer, independent gates and resumable artifact h
  assert.match(jobs.native,/if: \$\{\{ fromJSON\(needs\.preflight\.outputs\.plan\)\.native == null \}\}/);
  assert.equal((jobs.native.match(/cargo test --locked/g)||[]).length,1);
  assert.match(jobs.native,/instrument-coverage/);assert.match(jobs.native,/llvm-tools-preview/);assert.match(jobs.native,/native-coverage\.lcov/);
- assert.match(jobs.build,/needs: \[preflight, frontend, native\]/);
+ assert.match(jobs.build,/needs: \[preflight, security, frontend, native\]/);
  assert.match(jobs.build,/needs\.frontend\.result == 'success'/);
  assert.match(jobs.build,/needs\.native\.result == 'success'/);
+ assert.match(jobs.build,/needs\.security\.result == 'success'/);
+ assert.match(jobs.security,/dependency-review\.mjs/);
+ assert.doesNotMatch(jobs.security,/cargo test|tauri -- build/);
  assert.match(jobs.build,/\.package == null/);
  assert.match(jobs.build,/\.raw == null/);
  assert.match(jobs.build,/restore raw/);
- assert.equal((audit.match(/-BuildOnly/g)||[]).length,1);
+ assert.equal((audit.match(/compile-windows-portable\.ps1 -Target/g)||[]).length,1);
+ assert.doesNotMatch(jobs.package,/compile-windows-portable/);
+ assert.equal((audit.match(/toolchain: '1\.100\.1'/g)||[]).length,3);
+ for(const workflow of [audit,release]){assert.doesNotMatch(workflow,/node-version: 24\s*$/m);assert.match(workflow,/node-version: '24\.23\.0'/);}
+ assert.match(jobs.native,/windowsSchedulerPolicy\.test\.ps1/);assert.match(jobs.native,/windowsPortableProcess\.test\.ps1/);
  assert.match(jobs.build,/stage-raw/);
- assert.match(jobs.package,/needs: \[preflight, frontend, native, build\]/);
+ assert.match(jobs.package,/needs: \[preflight, security, frontend, native, build\]/);
  assert.match(jobs.package,/needs\.build\.result == 'success'/);
  assert.match(jobs.package,/needs\.frontend\.result == 'success'/);
  assert.match(jobs.package,/needs\.native\.result == 'success'/);
@@ -51,6 +58,7 @@ test("one read-only Windows producer, independent gates and resumable artifact h
  assert.doesNotMatch(jobs.package,/-VerifyCli|verify-cli\.mjs/);
  assert.equal((audit.match(/retention-days: 90/g)||[]).length,2);
  assert.match(jobs.integration,/needs: \[preflight, package\]/);
+ assert.ok(jobs.integration.includes("if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.package.result == 'success' }}"),"Integration must run after verified packaging even when upstream evidence jobs are skipped");
  assert.match(jobs.integration,/fail-fast: false/);assert.match(jobs.integration,/suite: \[portable, cli, ghost, reclaim\]/);
  assert.match(jobs.integration,/contains\(fromJSON\(needs\.preflight\.outputs\.plan\)\.suites, matrix\.suite\)/);
  for(const pattern of [/tests\/portable-windows\.ps1 -ExtractorPath/,/tests\/external-cli-windows\.ps1 -CliPath/,/tests\/ghost-zip-integration\.ps1 -ExtractorPath/,/tests\/portable-windows\.ps1 -ReclaimOnly/])assert.match(jobs.integration,pattern);
@@ -76,7 +84,7 @@ test("publisher consumes prior proven bytes only, including after merge on maste
  assert.equal((release.match(/contents: write/g)||[]).length,1);
  assert.doesNotMatch(release,/^      PACKAGE_DIR: .*runner\.temp/m);
  const script=read("scripts/publish-windows-release.mjs");
- assert.match(script,/publicationReady\(plan\)/);assert.match(script,/fingerprint\(entries,stage\)/);
+ assert.match(script,/publicationReady\(plan\)/);assert.match(script,/fingerprint\(entries,stage\)/);assert.match(script,/"contracts","security",\.\.\.suites/);
  assert.match(script,/masterMode\?await verifyMaster\(\):await mergeVerified/);
  assert.doesNotMatch(script,/process\.env\.VERIFIED_TREE/);
  assert.match(script,/draft:true, prerelease:false/);
@@ -95,6 +103,7 @@ test("exact Windows portable package remains the sole deliverable and CLI runs o
  const cli=read("tests/external-cli-windows.ps1");
  assert.match(cli,/Extracted package did not resolve its own empty catalog/);
  assert.match(cli,/Read-only extracted package query created app-data/);
+ assert.match(cli,/\$cli --licenses/);assert.match(cli,/UPDAINIUM-RELEASE-NOTICES-V1/);
  assert.match(cli,/Live manager denial did not identify the read-only override/);
  assert.equal((audit.match(/tests\/external-cli-windows\.ps1 -CliPath/g)||[]).length,1);
 });
@@ -135,4 +144,45 @@ test("branch retirement rejects moved, unmerged, or PR-owned refs",async()=>{
  assert.deepEqual(await run({ahead:1}),{result:"not-ancestor",deletes:0});
  assert.deepEqual(await run({pr:[{}]}),{result:"open-pr",deletes:0});
  await assert.rejects(retireRef(async()=>null,"master",expected,master));
+});
+
+test("missing packaged license fallback is pinned to each exact reviewed dependency and byte source",async()=>{
+ const {reviewedNoticesFor}=await import("../scripts/distribution-notices.mjs");
+ const data=JSON.parse(read("scripts/distribution-notices-data.json"));
+ const lock=JSON.parse(read("package-lock.json"));
+ assert.equal(Object.keys(data.packages).length,13);
+ for(const [key,row] of Object.entries(data.packages)){
+  const colon=key.indexOf(":"),at=key.lastIndexOf("@");
+  const kind=key.slice(0,colon),name=key.slice(colon+1,at),version=key.slice(at+1);
+  const review=reviewedNoticesFor(kind,name,version,row.license,row.identity,data);
+  assert.ok(review?.files.length,key);
+  for(const file of review.files){assert.ok(file.bytes.length);assert.match(file.label,/Git blob [a-f0-9]{40}$/);}
+  assert.equal(reviewedNoticesFor(kind,name,version+"-other",row.license,row.identity,data),null);
+  assert.equal(reviewedNoticesFor(kind,name,version,"unreviewed",row.identity,data),null);
+  const changed={...row.identity};changed[Object.keys(changed)[0]]="wrong";
+  assert.equal(reviewedNoticesFor(kind,name,version,row.license,changed,data),null);
+  assert.equal(reviewedNoticesFor(kind,name,version,row.license,{...row.identity,dirty:true},data),null);
+  const tampered=structuredClone(data);tampered.texts[row.sources[0].blob]=Buffer.from("not the reviewed bytes").toString("base64");
+  assert.throws(()=>reviewedNoticesFor(kind,name,version,row.license,row.identity,tampered),/blob changed/);
+  if(kind==="npm"){
+   const entry=lock.packages["node_modules/"+name];assert.equal(entry.version,version);assert.equal(entry.integrity,row.identity.integrity);assert.equal(entry.license,row.license);
+  }else{
+   assert.match(row.identity.revision,/^[a-f0-9]{40}$/);
+   assert.equal(row.identity.source,"registry+https://github.com/rust-lang/crates.io-index");
+  }
+ }
+ assert.equal(reviewedNoticesFor("npm","unknown","1.0.0","MIT",{integrity:"anything"},data),null);
+});
+test("reviewed distribution notice inputs do not invalidate application or native test evidence",async()=>{
+ const {inputIncludes,fingerprint}=await import("../scripts/ci-evidence.mjs");
+ const base=[{path:"package.json",type:"blob",mode:"100644",sha:"a".repeat(40)}];
+ for(const path of ["scripts/distribution-notices.mjs","scripts/distribution-notices-data.json"]){
+  const next=[...base,{path,type:"blob",mode:"100644",sha:"b".repeat(40)}];
+  for(const stage of ["app","native","security","site"]){
+   assert.equal(inputIncludes(stage,path),false);assert.equal(fingerprint(base,stage),fingerprint(next,stage));
+  }
+  for(const stage of ["contracts","build","package","portable","cli","ghost","reclaim"]){
+   assert.equal(inputIncludes(stage,path),true);assert.notEqual(fingerprint(base,stage),fingerprint(next,stage));
+  }
+ }
 });

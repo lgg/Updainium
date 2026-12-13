@@ -26,7 +26,7 @@ pub(crate) struct Choice{tag:String,version:String,asset:String,changelog:String
 struct Release{choice:Choice,url:Url}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
-pub(crate) struct Discovery{source:String,choices:Vec<Choice>}
+pub(crate) struct Discovery{source:String,choices:Vec<Choice>,complete:bool}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub(crate) struct Preview{descriptor:Descriptor,filename:String,css:String,package_sha256:String,publisher_verified:bool,changelog:String}
@@ -125,22 +125,22 @@ fn release(source:&str,value:&Value)->Result<Option<Release>,String>{
     let changelog=value["body"].as_str().unwrap_or("").chars().take(12000).collect();
     Ok(Some(Release{choice:Choice{tag:tag.into(),version:tag_version(tag).unwrap().into(),asset:"updainium-theme.json".into(),changelog,published_sha256:digest},url:actual}))
 }
-async fn releases(cache:&PageCache,tokens:&ApiTokenState,source:&str,tag:Option<&str>)->Result<Vec<Release>,String>{
+async fn releases(cache:&PageCache,tokens:&ApiTokenState,source:&str,tag:Option<&str>)->Result<(Vec<Release>,bool),String>{
     let repo=source.strip_prefix("https://github.com/").ok_or("Invalid source.")?;
     let endpoint=match tag{Some(v)=>format!("https://api.github.com/repos/{repo}/releases/tags/{v}"),None=>format!("https://api.github.com/repos/{repo}/releases?per_page=20&page=1")};
-    let page=provider_http::fetch_page(cache,tokens,vec![endpoint],Mode::History,None).await?;
+    let page=if tag.is_some(){provider_http::fetch_page(cache,tokens,vec![endpoint],Mode::History,None).await?}else{provider_http::fetch_release_list(cache,tokens,vec![endpoint],Mode::History,None).await?};
     let mut rows=Vec::new();
     if let Some(tag)=tag{
         if page.payload["tag_name"].as_str()!=Some(tag){return Err("GitHub release tag changed.".into());}
         if let Some(row)=release(source,&page.payload)?{rows.push(row);}
     }else{
-        let values=page.payload.as_array().filter(|v|v.len()<=20).ok_or("Invalid release list.")?;
+        let values=page.payload.as_array().filter(|v|v.len()<=100).ok_or("Invalid release list.")?;
         for value in values{if let Some(row)=release(source,value)?{rows.push(row);}}
     }
     let mut tags=std::collections::BTreeSet::new();
     if rows.iter().any(|row|!tags.insert(row.choice.tag.clone())){return Err("Duplicate theme release tag.".into());}
     rows.sort_by(|a,b|version(&b.choice.version).cmp(&version(&a.choice.version)));
-    Ok(rows)
+    Ok((rows,tag.is_some()||page.has_next==Some(false)))
 }
 fn asset_client()->Result<Client,String>{
     Client::builder().no_proxy().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(25))
@@ -163,7 +163,7 @@ async fn download(client:Client,url:Url,expected:Option<&str>)->Result<Vec<u8>,S
 }
 async fn preview(cache:&PageCache,tokens:&ApiTokenState,source:&str,tag:&str)->Result<Preview,String>{
     if tag_version(tag).is_none(){return Err("Use a stable numeric release tag.".into());}
-    let rows=releases(cache,tokens,source,Some(tag)).await?;
+    let (rows,_)=releases(cache,tokens,source,Some(tag)).await?;
     let row=rows.into_iter().next().ok_or("No compatible theme package on this release.")?;
     let bytes=download(asset_client()?,row.url,row.choice.published_sha256.as_deref()).await?;
     let (descriptor,css)=parse_package(&bytes,source,tag,env!("CARGO_PKG_VERSION"))?;
@@ -173,8 +173,9 @@ async fn preview(cache:&PageCache,tokens:&ApiTokenState,source:&str,tag:&str)->R
 #[tauri::command]
 pub(crate) async fn theme_discover(source:String,cache:tauri::State<'_,PageCache>,tokens:tauri::State<'_,ApiTokenState>,request_id:Option<String>,requests:tauri::State<'_,provider_http::MetadataRequests>)->Result<Discovery,String>{
     let (source,tag)=source_url(&source)?;
-    let choices=requests.run(request_id,releases(&cache,&tokens,&source,tag.as_deref())).await?.into_iter().map(|row|row.choice).collect();
-    Ok(Discovery{source,choices})
+    let (rows,complete)=requests.run(request_id,releases(&cache,&tokens,&source,tag.as_deref())).await?;
+    let choices=rows.into_iter().map(|row|row.choice).collect();
+    Ok(Discovery{source,choices,complete})
 }
 #[tauri::command]
 pub(crate) async fn theme_preview_remote(source:String,tag:String,cache:tauri::State<'_,PageCache>,tokens:tauri::State<'_,ApiTokenState>,request_id:Option<String>,requests:tauri::State<'_,provider_http::MetadataRequests>)->Result<Preview,String>{

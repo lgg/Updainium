@@ -67,6 +67,59 @@ pub(crate) fn direct_identifier(root:&Value,identifier:&str)->Result<(),String>{
     if !row["id"].as_str().is_some_and(crate::external::valid_id){return Err("Invalid tracked native source ID.".into());}
     direct(row)
 }
+/// Require the exact tracked source reviewed by the user, not merely an
+/// identifier that happens to belong to some other source at dispatch time.
+pub(crate) fn reviewed_direct_uninstall(root:&Value,id:&str,url:&str,identifier:&str,version:&str)->Result<(),String>{
+    if !crate::external::valid_id(id)||version.trim().is_empty()||version.len()>1024||version.chars().any(char::is_control){
+        return Err("Invalid direct uninstall review.".into());
+    }
+    direct_identifier(root,identifier)?;
+    let rows=root["sources"].as_array().ok_or("Invalid catalog.")?;
+    let mut matched=rows.iter().filter(|row|row["id"].as_str()==Some(id));
+    let row=matched.next().ok_or("Reviewed source unavailable.")?;
+    if matched.next().is_some()||row["url"].as_str()!=Some(url)||row["appIdentifier"].as_str()!=Some(identifier){
+        return Err("Reviewed uninstall source changed.".into());
+    }
+    direct(row)
+}
+pub(crate) fn review_fingerprint(value:&Value)->Result<String,String>{
+    let canonical=serde_json::to_string(value).map_err(|_|"Invalid native uninstall evidence.")?;
+    Ok(crate::external_store::content_revision(&canonical))
+}
+pub(crate) fn require_review_fingerprint(observed:&str,expected:&str)->Result<(),String>{
+    if expected.len()!=64||!expected.bytes().all(|b|b.is_ascii_hexdigit())||observed!=expected{
+        return Err("Native uninstall scope, path or executable changed after review. Review again.".into());
+    }
+    Ok(())
+}
+pub(crate) fn require_reviewed_version(observed:&str,expected:&str)->Result<(),String>{
+    if observed.trim().is_empty()||observed!=expected{
+        return Err("Installed version changed after uninstall review; refresh and review again.".into());
+    }
+    Ok(())
+}
+/// Exact, unique direct launch binding; vendor-managed apps may be opened explicitly,
+/// but this does not authorize mutation or automatic reopening after installation.
+pub(crate) fn direct_launch_binding(root:&Value,id:&str,identifier:&str,name:&str)->Result<Value,String>{
+    if root["version"]!=1||!crate::external::valid_id(id){return Err("Invalid launch catalog.".into());}
+    let rows=root["sources"].as_array().filter(|v|v.len()<=1000).ok_or("Invalid catalog.")?;
+    let mut matched=rows.iter().filter(|row|row["appIdentifier"].as_str().is_some_and(|value|if cfg!(windows){value.eq_ignore_ascii_case(identifier)}else{value==identifier}));
+    let row=matched.next().ok_or("No tracked native installation binding.")?;
+    if matched.next().is_some()||rows.iter().filter(|r|r["id"].as_str()==Some(id)).count()!=1||
+        row["id"].as_str()!=Some(id)||row["appIdentifier"].as_str()!=Some(identifier)||row["repo"].as_str().and_then(|v|v.rsplit('/').next())!=Some(name){
+        return Err("Ambiguous or changed native launch binding.".into());
+    }
+    if !valid_route_shape(row)||row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||!row["portableDirectory"].is_null()||
+        !(allowed(row)||row["updateAuthority"].as_str()==Some("vendor")){
+        return Err("The tracked source is not authorized for explicit native launch.".into());
+    }
+    Ok(row.clone())
+}
+pub(crate) fn reviewed_launch_options(row:&Value,arguments:Option<&str>,environment:Option<&str>)->Result<(),String>{
+    let exact=|value:&Value,reviewed:Option<&str>|match reviewed{Some(v)=>value.as_str()==Some(v),None=>value.is_null()};
+    if !exact(&row["launchArguments"],arguments)||!exact(&row["launchEnvironment"],environment){return Err("Saved launch options changed.".into());}
+    Ok(())
+}
 pub(crate) fn managed_binding(row:&Value,url:&str,directory:&str)->Result<(),String>{
     if row["url"].as_str()!=Some(url)||row["portableDirectory"].as_str()!=Some(directory)||directory.trim().is_empty()||!row["appIdentifier"].is_null()||!row["packageIdentity"].is_null()||!matches!(row.get("trackingOnly"),None|Some(Value::Null)|Some(Value::Bool(false))){return Err("Managed catalog binding changed.".into());}
     Ok(())
@@ -92,6 +145,48 @@ mod tests{
             let mut denied=row.clone();denied[key]=value;
             assert!(direct_identifier(&root(vec![denied]),"Example.App").is_err(),"{key}");
         }
+    }
+    #[test]fn direct_uninstall_is_bound_to_exact_reviewed_source_and_version(){
+        let row=json!({"id":"app","url":"https://github.com/owner/app","appIdentifier":"Example.App"});
+        let root=|rows:Vec<Value>|json!({"version":1,"sources":rows});
+        assert!(reviewed_direct_uninstall(&root(vec![row.clone()]),"app","https://github.com/owner/app","Example.App","1.0").is_ok());
+        assert!(reviewed_direct_uninstall(&root(vec![row.clone()]),"other","https://github.com/owner/app","Example.App","1.0").is_err());
+        assert!(reviewed_direct_uninstall(&root(vec![row.clone()]),"app","https://github.com/owner/other","Example.App","1.0").is_err());
+        assert!(reviewed_direct_uninstall(&root(vec![row.clone()]),"app","https://github.com/owner/app","Example.App","").is_err());
+        assert!(reviewed_direct_uninstall(&root(vec![row.clone(),row.clone()]),"app","https://github.com/owner/app","Example.App","1.0").is_err());
+        assert!(require_reviewed_version("1.0","1.0").is_ok());
+        assert!(require_reviewed_version("1.0.1","1.0").is_err());
+        assert!(require_reviewed_version("","").is_err());
+    }
+    #[test]fn direct_uninstall_review_rejects_same_version_identity_drift(){
+        let original=json!(["windows","Example.App","1.0","user",0,"C:/App/uninstall.exe","a"]);
+        let fingerprint=review_fingerprint(&original).unwrap();
+        assert!(require_review_fingerprint(&fingerprint,&fingerprint).is_ok());
+        for (index,value) in [(3,json!("machine")),(4,json!(256)),(5,json!("C:/Other/uninstall.exe")),(6,json!("b"))]{
+            let mut changed=original.clone();changed[index]=value;
+            assert!(require_review_fingerprint(&review_fingerprint(&changed).unwrap(),&fingerprint).is_err());
+        }
+        assert!(require_review_fingerprint(&fingerprint,"").is_err());
+    }
+    #[test]fn explicit_vendor_launch_does_not_authorize_mutation(){
+        let row=json!({"id":"app","repo":"owner/Example","appIdentifier":"Example.App","updateAuthority":"vendor"});
+        let root=|rows:Vec<Value>|json!({"version":1,"sources":rows});
+        assert!(direct_launch_binding(&root(vec![row.clone()]),"app","Example.App","Example").is_ok());
+        assert!(direct(&row).is_err());
+        assert!(direct_launch_binding(&root(vec![row.clone(),row.clone()]),"app","Example.App","Example").is_err());
+        assert!(direct_launch_binding(&root(vec![row.clone()]),"app","Example.App","Wrong").is_err());
+        for (key,value) in [("trackingOnly",json!(true)),("portableDirectory",json!("C:/App")),("packageIdentity",json!({})),("updateAuthority",json!("unknown"))]{
+            let mut denied=row.clone();denied[key]=value;
+            assert!(direct_launch_binding(&root(vec![denied]),"app","Example.App","Example").is_err(),"{key}");
+        }
+    }
+    #[test]fn launch_options_must_match_saved_strings_and_types(){
+        let row=json!({"launchArguments":"--safe","launchEnvironment":"MODE=test"});
+        assert!(reviewed_launch_options(&row,Some("--safe"),Some("MODE=test")).is_ok());
+        assert!(reviewed_launch_options(&row,Some("--other"),Some("MODE=test")).is_err());
+        assert!(reviewed_launch_options(&row,Some("--safe"),None).is_err());
+        assert!(reviewed_launch_options(&json!({"launchArguments":false}),None,None).is_err());
+        assert!(reviewed_launch_options(&json!({}),None,None).is_ok());
     }
     #[test]fn native_route_rejects_tracking_only_and_conflicting_bindings(){
         let row=json!({"id":"app","packageIdentity":{"manager":"winget"}});

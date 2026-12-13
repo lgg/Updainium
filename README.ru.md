@@ -7,7 +7,7 @@
 
 [Скачать Windows x64 Portable ZIP](https://github.com/lgg/Updainium/releases/latest/download/Updainium_x64_portable.zip) · [SHA256SUMS](https://github.com/lgg/Updainium/releases/latest/download/SHA256SUMS) · [Релизы](https://github.com/lgg/Updainium/releases) · [Windows CI](https://github.com/lgg/Updainium/actions/workflows/audit-candidate.yml)
 
-**Статус:** версия исходного кода — 2.0.2. Ссылки на скачивание ведут на последний опубликованный стабильный релиз, который может отличаться от версии исходников. CI-артефакты не являются опубликованными релизами.
+**Версия исходников:** v2.0.4. Ссылки на скачивание ведут на последний опубликованный стабильный релиз, который может отличаться от версии исходников. CI-артефакты не являются опубликованными релизами. [Изменения](CHANGELOG.md) · [Проверка релиза](RELEASE.md) · [Ручная приёмка](https://github.com/lgg/Updainium/issues/24).
 
 Updainium — бесплатный менеджер отслеживания и обновления настольных приложений с открытым исходным кодом, основанный на [livrasand/Updainium](https://github.com/livrasand/Updainium). Форк добавляет управляемые portable-установки, нативные менеджеры пакетов, резервные копии, каталоги и интеграцию с внешними лаунчерами.
 
@@ -21,7 +21,7 @@ Updainium — бесплатный менеджер отслеживания и 
 | :---: | :---: | :---: |
 | <picture><source srcset="./static/3-dark.png" media="(prefers-color-scheme: dark)" /><img src="./static/3.png" alt="Добавление источника" width="300" /></picture> | <picture><source srcset="./static/2-dark.png" media="(prefers-color-scheme: dark)" /><img src="./static/2.png" alt="Просмотр релиза" width="300" /></picture> | <picture><source srcset="./static/1-dark.png" media="(prefers-color-scheme: dark)" /><img src="./static/1.png" alt="Библиотека" width="300" /></picture> |
 
-Скриншоты исторические: интерфейс текущего кандидата может отличаться.
+Скриншоты исторические: текущий интерфейс может отличаться.
 
 ## Возможности
 
@@ -43,6 +43,10 @@ Updainium — бесплатный менеджер отслеживания и 
 
 [Полное описание на английском](README.md) · [Возможности](docs/features.md) · [Нативные менеджеры](docs/native-managers.md) · [Резервные копии](docs/backups.md) · [CLI](docs/external-integration.md) · [Каталоги](docs/shared-catalogs.md) · [Темы](docs/themes.md) · [Сайт](docs/website.md)
 
-Для разработки используйте Node.js 24 и Rust stable с Windows MSVC x64. Установка зависимостей: npm ci. Проверки: npm run check, npm test, cargo test --locked --manifest-path src-tauri/Cargo.toml. Подробный порядок сборки и релиза — [RELEASE.md](RELEASE.md). Удалённая проверка выполняется единственным явно авторизованным пайплайном GitHub-hosted windows-2022.
+Для разработки используйте Node.js 24.23.0, npm 11.21.3 и Rust 1.100.1 с Windows MSVC x64. Установка зависимостей: npm ci. Проверки: npm run check, npm test, cargo test --locked --manifest-path src-tauri/Cargo.toml. Подробный порядок сборки и релиза — [RELEASE.md](RELEASE.md). Удалённая проверка выполняется единственным явно авторизованным пайплайном GitHub-hosted windows-2022.
 
 Оригинальный проект и его авторы: [livrasand/Updainium](https://github.com/livrasand/Updainium). Лицензия [GPL-3.0](LICENSE).
+
+Лицензии и происхождение исходников доступны без сети в настройках или командой `updainium-cli.exe --licenses`. [Сведения о сторонних компонентах](third-party/README.md).
+
+Поиск релизов встроенных провайдеров ограничен пятью страницами (до 500 релизов); неполный результат не считается подтверждением отсутствия обновлений.

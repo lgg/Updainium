@@ -925,7 +925,9 @@ pub async fn portable_launch(app: tauri::AppHandle, directory: String, source_id
         let _admission=crate::admit_gui_mutation(&app)?;
         use tauri::Manager;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-        crate::tracked_authority::managed(&config,&source_id,&source_url,&directory)?;
+        let row=crate::tracked_authority::source(&config,&source_id)?;
+        crate::tracked_authority::managed_binding(&row,&source_url,&directory)?;
+        crate::tracked_authority::reviewed_launch_options(&row,launch_arguments.as_deref(),launch_environment.as_deref())?;
         if current_portable_state(&directory, &source_url)?.is_some() {
             use tauri::Manager;
             if let Some(window) = app.get_webview_window("main") {
@@ -941,6 +943,9 @@ pub async fn portable_launch(app: tauri::AppHandle, directory: String, source_id
         crate::external::repository_url(&source_url)?;
         let lock = directory_lock(&directory)?;
         let _guard = lock.try_lock().map_err(|_| "Managed directory is busy; retry after the active operation.")?;
+        let row=crate::tracked_authority::source(&config,&source_id)?;
+        crate::tracked_authority::managed_binding(&row,&source_url,&directory)?;
+        crate::tracked_authority::reviewed_launch_options(&row,launch_arguments.as_deref(),launch_environment.as_deref())?;
         let state = run_locked(serde_json::json!({
             "operation": "launch", "directory": directory, "sourceId": source_id, "sourceUrl": source_url
         }))?;

@@ -18,6 +18,60 @@ function Read-Task {
     if ($tasks.Count -eq 1) { return $tasks[0] }
     return $null
 }
+# Task Scheduler exports both explicit settings and schema defaults. Compare
+# effective values, not XML spelling, before treating a task as ours.
+function Test-TaskBoolean($node, [string]$name, [bool]$default, [bool]$expected) {
+    $items = @($node.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -eq $name })
+    if ($items.Count -eq 0) { return ($default -eq $expected) }
+    if ($items.Count -ne 1) { return $false }
+    try { return ([Xml.XmlConvert]::ToBoolean($items[0].InnerText.Trim()) -eq $expected) }
+    catch { return $false }
+}
+function Test-TaskDuration($node, [string]$name, [TimeSpan]$expected) {
+    $items = @($node.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -eq $name })
+    if ($items.Count -ne 1) { return $false }
+    try { return ([Xml.XmlConvert]::ToTimeSpan($items[0].InnerText.Trim()) -eq $expected) }
+    catch { return $false }
+}
+function Test-OwnedSettings($settings) {
+    if (!$settings) { return $false }
+    return (
+        $settings.MultipleInstancesPolicy -ceq 'IgnoreNew' -and
+        (Test-TaskDuration $settings 'ExecutionTimeLimit' ([TimeSpan]::FromMinutes(15))) -and
+        (Test-TaskBoolean $settings 'DisallowStartIfOnBatteries' $true $false) -and
+        (Test-TaskBoolean $settings 'StopIfGoingOnBatteries' $true $false) -and
+        (Test-TaskBoolean $settings 'StartWhenAvailable' $false $true) -and
+        (Test-TaskBoolean $settings 'WakeToRun' $false $false) -and
+        (Test-TaskBoolean $settings 'RunOnlyIfIdle' $false $false) -and
+        (Test-TaskBoolean $settings 'RunOnlyIfNetworkAvailable' $false $false) -and
+        (Test-TaskBoolean $settings 'AllowStartOnDemand' $true $true) -and
+        (Test-TaskBoolean $settings 'AllowHardTerminate' $true $true) -and
+        !$settings.RestartOnFailure -and !$settings.DeleteExpiredTaskAfter
+    )
+}
+# Legacy v1 tasks have no stored exact initial timestamp. A valid local start
+# not more than two minutes in the future preserves the minute cadence;
+# unknown/delayed/finite triggers must never be treated as owned.
+function Test-OwnedTrigger($trigger, [DateTime]$now) {
+    if (!$trigger -or $trigger.LocalName -ne 'TimeTrigger') { return $false }
+    $starts = @($trigger.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -eq 'StartBoundary' })
+    $repetitions = @($trigger.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -eq 'Repetition' })
+    if ($starts.Count -ne 1 -or $repetitions.Count -ne 1) { return $false }
+    $text = $starts[0].InnerText.Trim()
+    if ($text -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})?$') { return $false }
+    try { $start = [Xml.XmlConvert]::ToDateTime($text,[Xml.XmlDateTimeSerializationMode]::Local) }
+    catch { return $false }
+    if ($start -gt $now.AddMinutes(2)) { return $false }
+    $r = $repetitions[0]
+    return (
+        (Test-TaskDuration $r 'Interval' ([TimeSpan]::FromMinutes(1))) -and
+        !$r.Duration -and (Test-TaskBoolean $r 'StopAtDurationEnd' $false $false) -and
+        !$trigger.EndBoundary -and
+        (Test-TaskBoolean $trigger 'Enabled' $true $true) -and
+        (!$trigger.RandomDelay -or (Test-TaskDuration $trigger 'RandomDelay' ([TimeSpan]::Zero))) -and
+        (!$trigger.ExecutionTimeLimit -or (Test-TaskDuration $trigger 'ExecutionTimeLimit' ([TimeSpan]::FromMinutes(15))))
+    )
+}
 function Read-State {
     $task = Read-Task
     if (!$task) { return 'missing' }
@@ -28,13 +82,11 @@ function Read-State {
     $principals = @($root.Principals.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })
     if ($root.RegistrationInfo.Description -cne $marker -or $exec.Count -ne 1 -or $exec[0].LocalName -ne 'Exec' -or
         $exec[0].Command -ine $exe -or $exec[0].Arguments -cne 'automation-tick --json' -or $exec[0].WorkingDirectory -or
-        $triggers.Count -ne 1 -or $triggers[0].LocalName -ne 'TimeTrigger' -or
-        $triggers[0].Repetition.Interval -cne 'PT1M' -or $triggers[0].Repetition.Duration -or $triggers[0].EndBoundary -or
-        $triggers[0].Enabled -eq 'false' -or $triggers[0].RandomDelay -or
+        $triggers.Count -ne 1 -or !(Test-OwnedTrigger $triggers[0] (Get-Date)) -or
         $principals.Count -ne 1 -or $principals[0].UserId -ine $sid -or
         $principals[0].LogonType -cne 'InteractiveToken' -or $principals[0].RunLevel -cne 'LeastPrivilege' -or
-        $root.Settings.MultipleInstancesPolicy -cne 'IgnoreNew' -or $root.Settings.WakeToRun -eq 'true') { return 'conflict' }
-    if ($root.Settings.Enabled -eq 'false' -or $task.State -eq 'Disabled') { return 'inactive' }
+        !(Test-OwnedSettings $root.Settings)) { return 'conflict' }
+    if ((Test-TaskBoolean $root.Settings 'Enabled' $true $false) -or $task.State -eq 'Disabled') { return 'inactive' }
     return 'registered'
 }
 $state = Read-State

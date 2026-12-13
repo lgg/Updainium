@@ -69,7 +69,9 @@ export function appendHistory(entries:readonly HistoryEntry[],entry:HistoryEntry
   if(!next.includes(entry))throw Error("Operation history is full of unresolved attempts.");
   return next;
 }
-function revisionPair(from:unknown,to:unknown):{fromRevision?:string;toRevision?:string}{
+function revisionPair(from:unknown,to:unknown,operation:unknown):{fromRevision?:string;toRevision?:string}{
+  if(operation==="uninstall"&&to===undefined&&typeof from==="string"&&["flatpak","snap"].some(manager=>nativeRevisionValid(manager,from)))return {fromRevision:from};
+  if(operation!=="update")return {};
   if(typeof from==="string"&&typeof to==="string"&&from!==to&&["flatpak","snap"].some(manager=>nativeRevisionValid(manager,from)&&nativeRevisionValid(manager,to)))return {fromRevision:from,toRevision:to};
   return {};
 }
@@ -77,12 +79,12 @@ export function normalizeHistory(input:unknown):HistoryEntry[]{
   if(!Array.isArray(input))return [];
   const entries:HistoryEntry[]=input.flatMap(raw=>{
     if(!raw||typeof raw!=="object"||typeof raw.id!=="string"||!safeLabel(raw.id)||!safeLabel(raw.sourceId)||!kinds.includes(raw.operation)||!outcomes.includes(raw.outcome)||typeof raw.at!=="number"||!Number.isSafeInteger(raw.at)||raw.at<0||raw.at>8640000000000000)return [];
-    return [{id:raw.id,sourceId:raw.sourceId,sourceRef:safeLabel(raw.sourceRef,1024),installationBinding:safeLabel(raw.installationBinding,256),operation:raw.operation,outcome:raw.outcome,at:raw.at,from:safeLabel(raw.from,1024),to:safeLabel(raw.to,1024),...revisionPair(raw.fromRevision,raw.toRevision),errorCode:codes.includes(raw.errorCode)?raw.errorCode:undefined} as HistoryEntry];
+    return [{id:raw.id,sourceId:raw.sourceId,sourceRef:safeLabel(raw.sourceRef,1024),installationBinding:safeLabel(raw.installationBinding,256),operation:raw.operation,outcome:raw.outcome,at:raw.at,from:safeLabel(raw.from,1024),to:safeLabel(raw.to,1024),...revisionPair(raw.fromRevision,raw.toRevision,raw.operation),errorCode:codes.includes(raw.errorCode)?raw.errorCode:undefined} as HistoryEntry];
   });
   return retainHistory(entries);
 }
 export function historyEntry(source:TrackedSource,operation:OperationKind,outcome:OperationOutcome,from?:string|null,to?:string|null,error?:unknown):HistoryEntry{
-  return {id:crypto.randomUUID(),sourceId:safeLabel(source.id)??"unknown",sourceRef:historySource(source),installationBinding:directInstallationBinding(source)??undefined,operation,outcome,at:Date.now(),from:safeLabel(from,1024),to:safeLabel(to,1024),...(operation==="update"&&source.packageIdentity?revisionPair(source.nativeInstalledRevision,source.nativeTargetRevision):{}),errorCode:error===undefined?undefined:historyError(error)};
+  return {id:crypto.randomUUID(),sourceId:safeLabel(source.id)??"unknown",sourceRef:historySource(source),installationBinding:directInstallationBinding(source)??undefined,operation,outcome,at:Date.now(),from:safeLabel(from,1024),to:safeLabel(to,1024),...(source.packageIdentity?revisionPair(source.nativeInstalledRevision,operation==="update"?source.nativeTargetRevision:undefined,operation):{}),errorCode:error===undefined?undefined:historyError(error)};
 }
 /** Native package versions and managed release identities are exact; ordinary
  * installers may report an equivalent normalized display version. */

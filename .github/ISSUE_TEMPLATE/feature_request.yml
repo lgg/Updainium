@@ -9,22 +9,12 @@ body:
       value: |
         ## Prerequisites
 
-        - Please ensure your request is not part of an [existing issue](https://github.com/livrasand/Updainium/issues?q=is%3Aissue%20label%3Abug).
-        - If you're unsure about the feasibility of an implementation or contributing code, please consider discussing it in **[Discussions](https://github.com/livrasand/Updainium/discussions/new?category=feature-ideas)** first.
-
-         >[!NOTE]
-         > For new Sources, please ensure:
-        >1. It is not already possible to use the HTML Source for your purposes.
-        >
-        >2. It must be possible to extract the following details from the Source in a reliable way:
-        >
-           >	- The App version (or any release-specific identifier — a "pseudo-version") for the latest release.
-           >	- One or more binaries URL(s) for the latest release.
-           >	- Above details for previous releases (optional).
-        >
-        >If you're not sure about 1 or 2, open a discussion item instead.
-        >
-        >Note that the Web scraper cannot deal with JavaScript-enabled content.
+        - Search [existing fork issues](https://github.com/lgg/Updainium/issues) first.
+        - For a provider request, describe the supported metadata API, exact release
+          identity, assets, pagination, authentication, rate limits and failure modes.
+        - For catalog, automation or native package features, describe the consent
+          and readback behavior. Do not propose silent installation or credential use.
+        - Avoid sharing tokens, private source contents or sensitive identifiers.
 
   - type: textarea
     id: feature
@@ -43,7 +33,7 @@ body:
       description: |
         A clear and concise description of any alternative solutions or features you've considered.
 
-        Note that app-specific Sources are less likely to be added. In those cases, see if the HTML Source will work for you. If not, see if a generally-applicable enhancement to the HTML Source would work, and suggest that instead.
+        Prefer a generally applicable provider or catalog improvement over app-specific special cases.
 
   - type: textarea
     id: additional_context

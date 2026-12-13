@@ -92,8 +92,9 @@ fn read_manifest(path:&Path,remaining:&mut u64)->Result<String,String>{
     *remaining-=len+1;
     let mut data=Vec::new();
     (&file).take(len+1).read_to_end(&mut data).map_err(|_|"Manifest read failed.")?;
-    let after=file.metadata().map_err(|_|"Manifest unavailable.")?;
-    if data.len() as u64!=len||after.len()!=len||before.modified().ok()!=after.modified().ok(){return Err("Manifest changed during reading.".into());}
+    local_directory(path.parent().ok_or("Missing manifest directory.")?)?;
+    validate_file_mount(path)?;
+    if data.len() as u64!=len||!crate::regular_file_unchanged(path,&file,&before){return Err("Manifest changed during reading.".into());}
     String::from_utf8(data).map_err(|_|"Manifest is not UTF-8.".into())
 }
 pub(crate) fn check_payload_file(root:&Path,raw:&str)->Result<(),String>{checked_relative_file(root,raw)}
@@ -316,6 +317,20 @@ pub fn cancel_store_inventory(request_id:String)->Result<bool,String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[cfg(unix)]
+    #[test]fn replaced_equal_length_manifest_is_not_current_evidence(){
+        let root=std::env::temp_dir().join(format!("updainium-manifest-replace-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let path=root.join("manifest.json");let replacement=root.join("replacement.json");
+        fs::write(&path,b"old").unwrap();
+        let file=crate::open_regular_file(&path).unwrap();
+        let before=file.metadata().unwrap();
+        assert!(crate::regular_file_unchanged(&path,&file,&before));
+        fs::write(&replacement,b"new").unwrap();
+        fs::rename(&replacement,&path).unwrap();
+        assert!(!crate::regular_file_unchanged(&path,&file,&before));
+        drop(file);fs::remove_dir_all(root).unwrap();
+    }
     #[test]fn diagnostics_are_bounded_and_do_not_export_error_strings(){
         let cancel=AtomicBool::new(false);
         let mut scan=Scan{cancel:&cancel,deadline:Instant::now()+Duration::from_secs(1),remaining:1,visited:0,complete:true,rejected:0,root_index:2,diagnostics:BTreeMap::new()};

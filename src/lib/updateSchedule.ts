@@ -1,4 +1,4 @@
-import {validVersionIdentity} from "./versionIdentity.ts";
+import {notificationOfferIdentity} from "./scheduleRecords.ts";
 import {automaticDigest} from "./automaticConsent.ts";
 import {lifecycleAllowed} from "./lifecycleAuthority.ts";
 import {isIgnored} from "./ignorePolicy.ts";
@@ -33,7 +33,7 @@ export function isUpdateCheckDue(
 }
 
 export function availableUpdateSignature(updates: TrackedSource[]): string {
-  return updates.length?JSON.stringify(updates.map(source=>JSON.stringify([source.id,source.releaseTag||source.version])).sort()):"";
+  return updates.length?JSON.stringify(updates.map(source=>JSON.stringify([source.id,notificationOfferIdentity(source)])).sort()):"";
 }
 
 export type AppUpdatePreference = { interval?: UpdateCheckInterval; notify?: boolean; prefetch?: boolean };
@@ -63,8 +63,8 @@ export function newNotificationOffers(updates: TrackedSource[], previous: Record
   const counts=new Map<string,number>();
   for(const source of updates)counts.set(source.id,(counts.get(source.id)??0)+1);
   return updates.filter(source=>{
-    const tag=source.releaseTag===undefined?source.version:source.releaseTag;
-    return validSourceId(source.id)&&counts.get(source.id)===1&&validVersionIdentity(tag)&&
+    const tag=notificationOfferIdentity(source);
+    return validSourceId(source.id)&&counts.get(source.id)===1&&tag!==undefined&&
       (!Object.hasOwn(prior,source.id)||prior[source.id]!==tag);
   });
 }
@@ -77,4 +77,4 @@ export function needsVerifiedPrefetch(source: TrackedSource): boolean {
 }
 
 
-export {mergeScheduleRecords,freshScheduledObservation,freshScheduledComparison,sameNotificationOffer} from "./scheduleRecords.ts";
+export {mergeScheduleRecords,freshScheduledObservation,freshScheduledComparison,sameNotificationOffer,notificationOfferIdentity} from "./scheduleRecords.ts";

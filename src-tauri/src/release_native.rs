@@ -212,7 +212,29 @@ fn selected_normalization(source:&Value,release:&Release,asset:&Asset)->Option<S
     let input=if source["versionExtractionSource"].as_str()==Some("asset"){asset.name.as_str()}else{release.tag()};
     version_semantics::template_extract(pattern,input)
 }
+fn bounded_selection_value(value:&Value,remaining:&mut usize,depth:usize)->bool{
+    if depth>64{return false;}
+    let charge=match value{Value::String(s)=>s.len().saturating_add(16),_=>16};
+    let Some(left)=remaining.checked_sub(charge)else{return false;};*remaining=left;
+    match value{
+        Value::Array(rows)=>rows.iter().all(|row|bounded_selection_value(row,remaining,depth+1)),
+        Value::Object(rows)=>rows.iter().all(|(key,row)|{
+            let Some(left)=remaining.checked_sub(key.len().saturating_add(8))else{return false;};*remaining=left;
+            bounded_selection_value(row,remaining,depth+1)
+        }),
+        _=>true,
+    }
+}
+fn validate_selection_input(payload:&Value,source:&Value)->Result<(),String>{
+    const LIMIT:usize=8*1024*1024; // Includes per-node overhead, not just string bytes.
+    let mut budget=LIMIT;
+    if !bounded_selection_value(payload,&mut budget,0)||!bounded_selection_value(source,&mut budget,0){return Err("Release selection input exceeds its bounded complexity.".into());}
+    let valid_row=|row:&Value|row["assets"].as_array().or_else(||row["assets"]["links"].as_array()).is_none_or(|assets|assets.len()<=1000);
+    if !payload.as_array().map_or_else(||valid_row(payload),|rows|rows.len()<=500&&rows.iter().all(valid_row)){return Err("Release selection exceeds the release or asset count limit.".into());}
+    Ok(())
+}
 fn select_policy(payload:&Value,source:&Value,os:&str,arch:&str,templates:bool)->Result<Option<Choice>,String>{
+    validate_selection_input(payload,source)?;
     if !supported_policy(source,os,arch,templates){return Ok(None);}
     let access=access(source)?;let scope=access.as_ref().map(Scope::from_access).transpose()?;
     let private_github=access.as_ref().is_some_and(|a|a.provider==Provider::Github);
@@ -252,7 +274,11 @@ fn select_policy(payload:&Value,source:&Value,os:&str,arch:&str,templates:bool)-
 }
 
 #[tauri::command]
-pub(crate) fn select_builtin_release(payload:Value,source:Value,os:String,arch:String)->Result<Option<Choice>,String>{select(&payload,&source,&os,&arch)}
+pub(crate) async fn select_builtin_release(payload:Value,source:Value,os:String,arch:String)->Result<Option<Choice>,String>{
+    static WORKERS:OnceLock<std::sync::Arc<tokio::sync::Semaphore>>=OnceLock::new();
+    let permit=WORKERS.get_or_init(||std::sync::Arc::new(tokio::sync::Semaphore::new(2))).clone().try_acquire_owned().map_err(|_|"Release selection workers are busy. Retry after the current check settles.")?;
+    tauri::async_runtime::spawn_blocking(move||{let _permit=permit;select(&payload,&source,&os,&arch)}).await.map_err(|_|"Release selection worker failed.".to_owned())?
+}
 
 fn endpoint(base:&Url,segments:&[&str],query:&str)->Result<String,String>{
     let mut u=base.clone();u.set_path("/");u.set_query(None);u.set_fragment(None);
@@ -349,7 +375,8 @@ pub(crate) async fn observe(source:&Value,cache:&crate::provider_http::PageCache
     let os=std::env::consts::OS;let arch=std::env::consts::ARCH;
     if !supported_policy(source,os,arch,true){return Err("This release policy still requires the GUI.".into());}
     let (urls,access,provider)=endpoints(source)?;
-    let page=crate::provider_http::fetch_page(cache,tokens,urls,crate::provider_http::Mode::PublicTracking,access).await?;
+    let page=crate::provider_http::fetch_release_list(cache,tokens,urls,crate::provider_http::Mode::PublicTracking,access).await?;
+    if page.has_next!=Some(false){return Err("Release search is incomplete after the page limit. Review exact releases in the GUI.".into());}
     let choice=select_policy(&page.payload,source,os,arch,true)?.ok_or("This release response still requires the GUI.")?;
     let asset=choice.asset.as_ref().ok_or("No unambiguous compatible release asset.")?;
     let version=choice.release.tag();
@@ -430,5 +457,17 @@ pub(crate) async fn observe(source:&Value,cache:&crate::provider_http::PageCache
         let source=json!({"url":"https://gitlab.com/group/sub/app","privateProvider":"gitlab"});
         assert_eq!(endpoints(&source).unwrap().0[0],"https://gitlab.com/api/v4/projects/group%2Fsub%2Fapp/releases?per_page=100");
         assert!(!supported(&json!({"assetPattern":"app.*","assetPatternMode":"regex"}),"windows","x86_64"));
+    }
+}
+
+#[cfg(test)]
+mod selection_admission_tests{
+    use super::*;
+    #[test]fn raw_counts_and_size_are_checked_before_normalization(){
+        let source=json!({});
+        assert!(validate_selection_input(&json!(vec![json!({"draft":true});501]),&source).is_err());
+        assert!(validate_selection_input(&json!({"assets":{"links":vec![json!(null);1001]}}),&source).is_err());
+        assert!(validate_selection_input(&json!({"body":"a".repeat(8*1024*1024)}),&source).is_err());
+        assert!(validate_selection_input(&json!([{"tag_name":"v1","assets":[]}]),&source).is_ok());
     }
 }

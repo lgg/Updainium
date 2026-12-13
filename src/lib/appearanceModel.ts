@@ -1,3 +1,4 @@
+import {portableCombo,validShortcutCommand} from "./shortcutModel.ts";
 export type AppearanceFiles={theme?:string;customCss?:string;keymap?:Record<string,string>;themes:Record<string,string>};
 export type PortableAppearance=AppearanceFiles&{locale?:string};
 const bytes=(text:string)=>new TextEncoder().encode(text).length;
@@ -27,7 +28,7 @@ export function normalizeAppearance(value:unknown):PortableAppearance{
     if(!record(value.keymap)||Object.keys(value.keymap).length>256)throw new Error("Invalid portable keymap.");
     const keys:Record<string,string>=Object.create(null);
     for(const [command,binding] of Object.entries(value.keymap)){
-      if(!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(command)||["__proto__","constructor","prototype"].includes(command)||typeof binding!=="string"||binding!==""&&! /^(?:(?:mod|meta|cmd|command|ctrl|alt|shift)\+){0,4}[a-z0-9_.,;:'\[\]\/=`-]{1,32}$/i.test(binding))throw new Error("Invalid portable key binding.");
+      if(!validShortcutCommand(command)||typeof binding!=="string"||portableCombo(binding)===undefined)throw new Error("Invalid portable key binding.");
       keys[command]=binding;
     }
     out.keymap=keys;

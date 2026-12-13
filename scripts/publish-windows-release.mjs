@@ -110,7 +110,7 @@ assert.equal(files.get("SHA256SUMS").bytes.toString("utf8").trim(), `${files.get
 const plan=JSON.parse(process.env.CI_PLAN??"null");
 assert.ok(plan&&publicationReady(plan),"Missing compatible verified build evidence");
 const entries=localEntries();
-for(const stage of ["app","native","build","package",...suites]){
+for(const stage of ["app","native","build","package","contracts","security",...suites]){
  assert.equal(plan.keys[stage],fingerprint(entries,stage),"Publication inputs changed: "+stage);
 }
 for(const [name,expected] of [[zip,process.env.VERIFIED_ZIP_SHA256],["SHA256SUMS",process.env.VERIFIED_CHECKSUMS_SHA256]]){
@@ -134,7 +134,7 @@ if (release) {
 } else {
   release = await api(root + "/releases", { method:"POST", json:{
     tag_name:tag, target_commitish:mergeSha, name:`Updainium ${version} — Windows x64 Portable`,
-    body:`Windows x64 portable ZIP (GUI + CLI). Extract into a separate directory and keep the updainium.portable marker beside both executables. Verify SHA256SUMS before running. Windows binaries are not Authenticode-signed. Reused verified Windows artifact ${plan.package.id} from Actions run ${plan.package.run} (source ${plan.package.head}); application inputs match the publication target ${mergeSha}. See the release documentation and changelog.`,
+    body:`Windows x64 portable ZIP (GUI + CLI). Extract into a separate directory and keep the updainium.portable marker beside both executables. Verify SHA256SUMS before running. Windows binaries are not Authenticode-signed. Reused verified Windows artifact ${plan.package.id} from Actions run ${plan.package.run} (source ${plan.package.head}); application inputs match the publication target ${mergeSha}. Offline licenses and source notices are available through Settings → Licenses and source or updainium-cli.exe --licenses. See CHANGELOG.md and RELEASE.md.`,
     draft:true, prerelease:false
   }});
 }

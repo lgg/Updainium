@@ -322,7 +322,9 @@
     "translationFailed": "Translation failed: {error}",
     "translationFailedGeneric": "Translation failed.",
     "updateCheckError": "Could not check for updates: {error}",
-    "installerArchiveReview": "This release offers a ZIP named as an installer, not an automatically recognized portable package. Review its contents and use an explicit asset selection only if it contains a portable app, or select ordinary Setup installation."
+    "installerArchiveReview": "This release offers a ZIP named as an installer, not an automatically recognized portable package. Review its contents and use an explicit asset selection only if it contains a portable app, or select ordinary Setup installation.",
+    "dragDropUnavailable": "Drag-and-drop is unavailable: {error}. You can still select an application file.",
+    "downloadProgressUnavailable": "Live download progress is unavailable: {error}. Download completion and errors are still reported."
   },
   "snackbar": {
     "appRunningNoFocus": "{appName} is already running. Its window could not be activated.",
@@ -448,6 +450,10 @@
     "verified": "Verified"
   },
   "settingsPage": {
+    "licenseNotices": "Licenses and source",
+    "licenseNoticesDescription": "Export the bundled license texts and source provenance without a network connection. Choose a new file.",
+    "licenseNoticesExport": "Export license notices",
+    "licenseNoticesSaved": "License notices exported",
     "title": "Settings",
     "subtitle": "App behavior, backups, and migration",
     "language": "Language",
@@ -619,7 +625,10 @@
     "apiTokenStatusUnknown": "Could not read the saved token status. Retry before changing the credential.",
     "apiTokenCheck": "Check saved token",
     "apiTokenCheckUnknown": "Token verification could not be completed. Its validity is unknown.",
-    "apiTokenCheckValid": "Saved token verified."
+    "apiTokenCheckValid": "Saved token verified.",
+    "observationLoading": "Checking current state…",
+    "startOnLoginUnknown": "Current startup state is unavailable. Refresh before changing it.",
+    "cacheUnavailable": "Installer cache usage could not be determined."
   },
   "status": {
     "upToDate": "Everything is up to date",
@@ -629,6 +638,7 @@
     "checkingApps": "Checking {count} app{count, plural, one {} other {s}}…",
     "lastChecked": "Last checked {time}",
     "dateUnavailable": "Date unavailable",
+    "unsupportedReleaseLink": "Only HTTP and HTTPS release-note links can be opened.",
     "justNow": "Just now",
     "minutesAgo": "{minutes}m ago",
     "hoursAgo": "{hours}h ago",
@@ -637,6 +647,9 @@
     "syncStatus": "Sync status"
   },
   "keymapReview": {
+    "unreadable": "Keyboard shortcuts are disabled because keymap.json could not be read or validated. Review the file and restart Updainium; the original file was not replaced.",
+    "rejected": "{count} invalid shortcut entries were rejected. Explicit invalid overrides are disabled until corrected.",
+    "invalid": "Disabled — invalid shortcut",
     "title": "Keyboard shortcuts",
     "hint": "These are the effective bindings for this device. Conflicting bindings are disabled, regardless of plugin registration order. Edit keymap.json to resolve conflicts or set a command to an empty string to unbind it, then restart Updainium.",
     "conflicts": "{count} conflicting command bindings require review.",
@@ -830,7 +843,17 @@
     "transfer": "Current file download",
     "idle": "No active downloads",
     "review": "Review application",
-    "reviewInstall": "Review installation"
+    "reviewInstall": "Review installation",
+    "ordinaryTitle": "Pending native installer or uninstaller",
+    "ordinaryInstaller": "Installer opened",
+    "ordinaryUninstall": "Uninstall requested",
+    "ordinaryRunning": "The original operation is still being supervised. Do not retry.",
+    "ordinaryExited": "The original process exited. Confirm the installer and any delegated process have stopped and refresh the installed state.",
+    "ordinaryUnknown": "Process state could not be confirmed. Review the operating system before retrying.",
+    "ordinaryAcknowledge": "Acknowledge after checking",
+    "ordinaryRefresh": "Refresh pending operation",
+    "ordinaryNone": "No pending ordinary native operation",
+    "ordinaryConfirm": "Confirm the installer, uninstaller and any delegated process have stopped. This only clears the recovery interlock; it does not mark installation or removal successful. Refresh installed state before retrying."
   },
   "themes": {
     "installedList": "Installed themes:\n{list}",
@@ -884,7 +907,8 @@
     "remoteDowngradeConfirm": "Replace the installed theme with older {name} v{version}? Active selection will be preserved.",
     "newerCandidate": "Newer release candidate — check compatibility",
     "publisherDigestAvailable": "Publisher SHA-256 available — verify in preview",
-    "safeAppearanceActive": "Default appearance is active for this session. Your custom theme and styles are preserved on disk; review them before restarting."
+    "safeAppearanceActive": "Default appearance is active for this session. Your custom theme and styles are preserved on disk; review them before restarting.",
+    "remoteIncomplete": "Theme discovery is incomplete after the bounded page limit. Review a specific release tag to continue."
   },
   "commandPalette": {
     "toggle": "Toggle command palette",
@@ -1184,6 +1208,12 @@
     "provider": "Provider"
   },
   "automation": {
+    "foregroundDeadline": "Active download limit",
+    "foregroundDeadlineHint": "Time budget for one foreground transfer, excluding explicit pauses. Resume uses the last durable checkpoint.",
+    "prefetchDeadline": "Background download limit",
+    "prefetchDeadlineHint": "Time budget for one verified background download. Cache size and free-space protections always apply.",
+    "minutesUnit": "min",
+    "uncertainNotification": "The previous update notification may have been handed off to the system. Review the current update before acknowledging; the notification will not be sent again automatically.",
     "permission": {
       "unknown": "Checking OS notification permission…",
       "granted": "OS notification permission: granted.",
@@ -1267,7 +1297,11 @@
     "completionCommitted": "Verified completion was saved. Refresh inventory before another native operation.",
     "completionChanged": "Native completion evidence changed or is still supervised. Refresh recovery status.",
     "completionPending": "Verified native completion is retained for review: {error}",
-    "processStatus": {"running":"Original manager is still running. Wait before reconciliation.","exited":"Original manager process has exited. Verify that no detached installer remains active.","unknown":"Process termination could not be established. Manually verify the manager and all installers have stopped."},
+    "processStatus": {
+      "running": "Original manager is still running. Wait before reconciliation.",
+      "exited": "Original manager process has exited. Verify that no detached installer remains active.",
+      "unknown": "Process termination could not be established. Manually verify the manager and all installers have stopped."
+    },
     "title": "Native package managers",
     "description": "Explicit discovery, inventory and supported native operations. Packages are never installed, removed, imported or updated automatically.",
     "discover": "Detect local managers",
@@ -1348,7 +1382,8 @@
     "installedConfirmed": "Installed",
     "discardingQuery": "Cancellation requested. Results will be discarded; wait for the current query to finish.",
     "queryDiscarded": "Query results discarded.",
-    "lastReportedVersion": "Last reported candidate: {version} (not confirmed)"
+    "lastReportedVersion": "Last reported candidate: {version} (not confirmed)",
+    "installedRevision": "Reviewed installed revision: {revision}"
   },
   "gistSync": {
     "title": "Automatic Gist backup",
@@ -1777,13 +1812,13 @@
     "privateFile": "Private GitHub file",
     "httpsUrl": "HTTPS JSON URL",
     "useGithubUrl": "Use GitHub file URL",
-    "credentialHint": "Choose the shared GitHub API token or a dedicated token for this exact file. Credentials stay in the OS vault. Private offline browsing is optional and memory-only.",
+    "credentialHint": "Choose the shared GitHub API token or a dedicated token for this exact file. Credentials stay in the OS vault. Accepted private snapshots and change baselines persist in a bounded device-local cache (user-bound encryption on Windows; owner-only files on Unix). Offline reuse requires explicit permission and a previously reviewed credential scope.",
     "credential": "Credential",
     "globalToken": "GitHub API token from Settings",
     "dedicatedToken": "Dedicated catalog token",
     "newToken": "New read-only token",
     "saveToken": "Validate and save token",
-    "offline": "Allow private offline browsing during this session",
+    "offline": "Allow offline reuse of reviewed private catalog snapshots on this device",
     "restorePrivate": "Restore a shared private reference",
     "privateJson": "Private reference JSON",
     "reviewReference": "Review reference",

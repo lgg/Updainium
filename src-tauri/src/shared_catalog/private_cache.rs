@@ -1,8 +1,9 @@
 //! Device-only private catalog cache. Never serialized into settings or backup.
 use serde::{Deserialize,Serialize};
+use sha2::{Digest,Sha256};
 use std::{fs,io::{Read,Write},path::{Path,PathBuf}};
 const MAX:usize=2*1024*1024;
-#[derive(Serialize,Deserialize)]
+#[derive(Clone,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Stored{
     pub schema:u8,pub location:String,pub scope:String,pub key:String,pub body:String,pub etag:Option<String>,pub modified:Option<String>,
@@ -53,8 +54,12 @@ fn valid(record:&Stored)->bool{
 pub(super) fn remove(config:&Path,location:&str)->Result<(),String>{
     if !hex(location){return Err("Invalid private catalog location.".into());}
     let Some(dir)=directory(config,false)?else{return Ok(());};
-    let path=dir.join(format!("{location}.cache"));
-    match fs::symlink_metadata(&path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(()),Ok(_)=>{crate::check_regular_file(&path)?;fs::remove_file(path).map_err(|_|"Cannot revoke cached catalog.".into())},Err(_)=>Err("Cannot inspect cached catalog.".into())}
+    for suffix in [".cache",".baseline-a.cache",".baseline-b.cache"]{
+        let path=dir.join(format!("{location}{suffix}"));
+        match fs::symlink_metadata(&path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),Ok(_)=>{crate::check_regular_file(&path)?;fs::remove_file(path).map_err(|_|"Cannot revoke cached catalog.")?;},Err(_)=>return Err("Cannot inspect cached catalog.".into())}
+    }
+    #[cfg(unix)]{fs::File::open(&dir).and_then(|f|f.sync_all()).map_err(|_|"Cannot flush private catalog revocation.")?;}
+    Ok(())
 }
 pub(super) fn read(config:&Path,location:&str,scope:&str,key:&str)->Result<Option<Stored>,String>{
     if !hex(location)||!hex(scope)||!hex(key){return Err("Invalid private catalog cache identity.".into());}
@@ -86,11 +91,11 @@ pub(super) fn revoke_scope(config:&Path,scope:&str)->Result<(),String>{
     let mut matched=Vec::new();
     for entry in entries{
         let name=entry.file_name();let Some(name)=name.to_str()else{continue;};
-        let Some(location)=name.strip_suffix(".cache").filter(|v|hex(v))else{continue;};
+        let Some(location)=[".cache",".baseline-a.cache",".baseline-b.cache"].iter().find_map(|suffix|name.strip_suffix(*suffix).filter(|v|hex(v)))else{continue;};
         let record=read_record(&entry.path(),location)?;
-        if record.scope==scope{matched.push(location.to_owned());}
+        if record.scope==scope{matched.push(entry.path());}
     }
-    for location in matched{remove(config,&location)?;}
+    for path in matched{crate::check_regular_file(&path)?;fs::remove_file(path).map_err(|_|"Cannot revoke private catalog cache.")?;}
     #[cfg(unix)]{fs::File::open(&dir).and_then(|f|f.sync_all()).map_err(|_|"Cannot flush private catalog revocation.")?;}
     Ok(())
 }
@@ -98,11 +103,56 @@ pub(super) fn write(config:&Path,record:&Stored)->Result<(),String>{
     if !valid(record){return Err("Invalid private catalog cache record.".into());}
     let dir=directory(config,true)?.ok_or("Private catalog cache unavailable.")?;
     let path=dir.join(format!("{}.cache",record.location));
-    if path.exists(){crate::check_regular_file(&path)?;}
-    else{
-        let entries=fs::read_dir(&dir).map_err(|_|"Cannot inspect private catalog cache directory.")?.take(33).collect::<Result<Vec<_>,_>>().map_err(|_|"Cannot inspect private catalog cache directory.")?;
-        if entries.len()>=32{return Err("Private catalog cache limit reached; remove unused subscriptions.".into());}
+    if !path.exists(){
+        let entries=fs::read_dir(&dir).map_err(|_|"Cannot inspect private catalog cache directory.")?.take(129).collect::<Result<Vec<_>,_>>().map_err(|_|"Cannot inspect private catalog cache directory.")?;
+        if entries.len()>128||entries.iter().filter(|e|e.file_name().to_str().and_then(|n|n.strip_suffix(".cache")).is_some_and(hex)).count()>=32{return Err("Private catalog cache limit reached; remove unused subscriptions.".into());}
     }
+    write_record(&dir,&path,record)
+}
+pub(super) fn revision(body:&str)->String{format!("{:x}",Sha256::digest(body.as_bytes()))}
+fn baseline_slots(dir:&Path,location:&str)->[PathBuf;2]{[dir.join(format!("{location}.baseline-a.cache")),dir.join(format!("{location}.baseline-b.cache"))]}
+fn read_slot(path:&Path,location:&str)->Result<Option<Stored>,String>{
+    match fs::symlink_metadata(path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(None),Err(_)=>Err("Cannot inspect catalog baseline.".into()),Ok(_)=>read_record(path,location).map(Some)}
+}
+pub(super) fn find_baseline(config:&Path,location:&str,scope:&str,expected:&str)->Result<Option<Stored>,String>{
+    if !hex(location)||!hex(scope)||!hex(expected){return Err("Invalid private catalog baseline identity.".into());}
+    let Some(dir)=directory(config,false)?else{return Ok(None);};
+    for path in baseline_slots(&dir,location){
+        if let Some(record)=read_slot(&path,location)?{
+            if record.scope==scope&&revision(&record.body)==expected{return Ok(Some(record));}
+        }
+    }
+    Ok(None)
+}
+#[cfg(test)]
+pub(super) fn read_baseline(config:&Path,location:&str,scope:&str,expected:&str)->Result<Stored,String>{
+    find_baseline(config,location,scope,expected)?.ok_or_else(||"Reviewed catalog baseline unavailable; reauthorize the subscription.".into())
+}
+/// Stage the new snapshot without overwriting the old committed revision.
+/// The settings CAS is the commit point; an interrupted write leaves the old
+/// slot readable. A later retry can reuse the uncommitted slot.
+pub(super) fn stage_baseline(config:&Path,record:&Stored,old:Option<&str>)->Result<String,String>{
+    if !valid(record)||old.is_some_and(|v|!hex(v)){return Err("Invalid private catalog baseline.".into());}
+    let dir=directory(config,true)?.ok_or("Private catalog cache unavailable.")?;
+    let slots=baseline_slots(&dir,&record.location);
+    let next=revision(&record.body);
+    let mut committed=None;
+    let mut candidate=None;
+    for (i,path) in slots.iter().enumerate(){
+        if let Some(prior)=read_slot(path,&record.location)?{
+            if prior.scope==record.scope&&Some(revision(&prior.body).as_str())==old{committed=Some(i);}
+            if prior.scope==record.scope&&revision(&prior.body)==next{candidate=Some(i);}
+        }
+    }
+    if old.is_some()&&committed.is_none(){return Err("Reviewed catalog baseline unavailable; reauthorize the subscription.".into());}
+    if candidate.is_some(){return Ok(next);}
+    let slot=if committed==Some(0){1}else{0};
+    write_record(&dir,&slots[slot],record)?;
+    Ok(next)
+}
+fn write_record(dir:&Path,path:&Path,record:&Stored)->Result<(),String>{
+    if !valid(record){return Err("Invalid private catalog cache record.".into());}
+    if path.exists(){crate::check_regular_file(path)?;}
     let bytes=crypt(&serde_json::to_vec(record).map_err(|_|"Cannot encode private catalog cache.")?,true)?;
     if bytes.len()>MAX{return Err("Private catalog cache is oversized.".into());}
     let stage=dir.join(format!(".stage-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos()));
@@ -129,6 +179,25 @@ mod tests{
         assert_eq!(loaded.body,record.body);assert_eq!(loaded.etag,record.etag);
         assert!(read(&config,&record.location,&"d".repeat(64),&record.key).unwrap().is_none());
         assert!(read(&config,&record.location,&record.scope,&record.key).unwrap().is_none());
+        fs::remove_dir_all(config).unwrap();
+    }
+    #[test]fn baseline_survives_failed_settings_commit_and_preview_changes(){
+        let config=std::env::temp_dir().join(format!("updainium-baseline-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&config).unwrap();
+        let mut record=Stored{schema:1,location:"a".repeat(64),scope:"b".repeat(64),key:"c".repeat(64),body:r#"{"format":"updainium-catalog","version":1,"id":"a"}"#.into(),etag:None,modified:None};
+        let a=stage_baseline(&config,&record,None).unwrap();
+        record.body=r#"{"format":"updainium-catalog","version":1,"id":"b"}"#.into();
+        write(&config,&record).unwrap(); // Standalone transport preview.
+        assert_eq!(revision(&read_baseline(&config,&record.location,&record.scope,&a).unwrap().body),a);
+        let b=stage_baseline(&config,&record,Some(&a)).unwrap(); // Simulated CAS failure.
+        record.body=r#"{"format":"updainium-catalog","version":1,"id":"c"}"#.into();
+        let c=stage_baseline(&config,&record,Some(&a)).unwrap();
+        assert!(read_baseline(&config,&record.location,&record.scope,&a).is_ok());
+        assert!(read_baseline(&config,&record.location,&record.scope,&b).is_err());
+        assert_eq!(read_baseline(&config,&record.location,&record.scope,&c).unwrap().body,record.body);
+        revoke_scope(&config,&record.scope).unwrap();
+        assert!(read_baseline(&config,&record.location,&record.scope,&a).is_err());
+        assert!(read_baseline(&config,&record.location,&record.scope,&c).is_err());
         fs::remove_dir_all(config).unwrap();
     }
     #[test]fn revocation_removes_every_matching_feed_but_not_other_credentials(){

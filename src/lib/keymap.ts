@@ -1,4 +1,4 @@
-import {portableCombo,resolveCombo,uniqueShortcut,shortcutConflicts} from "./shortcutModel.ts";
+import {portableCombo,resolveCombo,uniqueShortcut,shortcutConflicts,reviewKeymap,validShortcutCommand} from "./shortcutModel.ts";
 import {notifyObserver} from "./progressObservers.ts";
 import { BaseDirectory } from "@tauri-apps/api/path";
 import { exists, readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
@@ -19,9 +19,7 @@ function record(value: unknown): value is Record<string, unknown> {
 
 export function normalizeCombo(input:string):string{return resolveCombo(input,isMac);}
 
-function validKeymapCommand(value:string):boolean{
-  return typeof value==="string"&&value.trim()===value&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)&&!["constructor","prototype","__proto__"].includes(value);
-}
+const validKeymapCommand=validShortcutCommand;
 
 export function normalizeKeymap(input: unknown): Keymap {
   if (!record(input)) return {};
@@ -34,22 +32,27 @@ export function normalizeKeymap(input: unknown): Keymap {
   return result;
 }
 
+type KeymapStatus={state:"loading"|"ready"|"degraded"|"unavailable";rejected:string[]};
+let keymapStatus:KeymapStatus={state:"loading",rejected:[]};
+export function getKeymapStatus():KeymapStatus{return {state:keymapStatus.state,rejected:[...keymapStatus.rejected]};}
 export async function loadKeymap(): Promise<Keymap> {
-  const defaults = normalizeKeymap(defaultKeymap);
-  try {
-    const fileExists = await exists("keymap.json", { baseDir: BaseDirectory.AppConfig });
-    if (!fileExists) {
-      try {
-        await writeTextFile("keymap.json", JSON.stringify(defaults, null, 2), {
-          baseDir: BaseDirectory.AppConfig,
-        });
-      } catch {}
+  const defaults=normalizeKeymap(defaultKeymap);
+  try{
+    if(!await exists("keymap.json",{baseDir:BaseDirectory.AppConfig})){
+      await writeTextFile("keymap.json",JSON.stringify(defaults,null,2),{baseDir:BaseDirectory.AppConfig});
+      keymapStatus={state:"ready",rejected:[]};
       return defaults;
     }
-    const text = await readTextFile("keymap.json", { baseDir: BaseDirectory.AppConfig });
-    return { ...defaults, ...normalizeKeymap(JSON.parse(text)) };
-  } catch {
-    return defaults;
+    const text=await readTextFile("keymap.json",{baseDir:BaseDirectory.AppConfig});
+    if(new TextEncoder().encode(text).length>128*1024)throw Error("Keymap too large.");
+    const review=reviewKeymap(JSON.parse(text),defaults);
+    keymapStatus={state:review.invalid?"unavailable":review.rejected.length?"degraded":"ready",rejected:review.rejected};
+    return review.bindings;
+  }catch{
+    // Do not rewrite an unreadable or malformed file, or enable shortcuts that
+    // might have been explicitly disabled in it.
+    keymapStatus={state:"unavailable",rejected:[]};
+    return {};
   }
 }
 
@@ -58,10 +61,10 @@ const keymapObservers=new Set<()=>void>();
 export function onKeymapChanged(listener:()=>void):()=>void{
   keymapObservers.add(listener);return ()=>{keymapObservers.delete(listener);};
 }
-let localKeymap: Keymap = normalizeKeymap(defaultKeymap);
+let localKeymap: Keymap = {};
 const pluginBindings=new Map<string,{binding:string}[]>();
 function rebuildKeymap(){
-  const logical={...Object.fromEntries([...pluginBindings].map(([id,stack])=>[id,stack[stack.length-1].binding])),...localKeymap};
+  const logical=keymapStatus.state==="loading"||keymapStatus.state==="unavailable"?{}:{...Object.fromEntries([...pluginBindings].map(([id,stack])=>[id,stack[stack.length-1].binding])),...localKeymap};
   activeKeymap=Object.fromEntries(Object.entries(logical).map(([id,binding])=>[id,resolveCombo(binding,isMac)]));
   for(const listener of [...keymapObservers])if(keymapObservers.has(listener))notifyObserver(listener,undefined);
 }
@@ -93,10 +96,13 @@ export function getActiveKeymap(): Keymap {
 }
 
 export async function saveKeymap(keymap: Keymap): Promise<void> {
-  const next=normalizeKeymap(keymap);
+  const review=reviewKeymap(keymap,{});
+  if(review.invalid||review.rejected.length)throw Error("Invalid keymap; no changes were saved.");
+  const next=review.bindings;
   await writeTextFile("keymap.json", JSON.stringify(next, null, 2), {
     baseDir: BaseDirectory.AppConfig,
   });
+  keymapStatus={state:"ready",rejected:[]};
   localKeymap={...normalizeKeymap(defaultKeymap),...next};rebuildKeymap();
 }
 
@@ -106,7 +112,7 @@ export function eventToCombo(event: KeyboardEvent): string {
   if (event.ctrlKey) parts.push("ctrl");
   if (event.altKey) parts.push("alt");
   if (event.shiftKey) parts.push("shift");
-  const key = event.key === " " ? "space" : event.key.toLowerCase();
+  const key = event.key === " " ? "space" : event.key==="+"?"plus":event.key.toLowerCase();
   parts.push(key);
   return normalizeCombo(parts.join("+"));
 }

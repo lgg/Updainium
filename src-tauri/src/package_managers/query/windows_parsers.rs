@@ -19,8 +19,8 @@ fn winget_width_known(ch:char)->bool{
     (ch.is_ascii()&&!ch.is_ascii_control())||matches!(ch,'\u{0400}'..='\u{0482}'|'\u{048a}'..='\u{04ff}'|'…')
 }
 fn winget_truncated(value:&str)->bool{value.ends_with("...")||value.ends_with('…')}
-fn winget_footer(value:&str)->bool{
-    value.strip_suffix(" upgrades available.").or_else(||value.strip_suffix(" upgrade available.")).or_else(||value.strip_prefix("Доступны обновления: ").and_then(|v|v.strip_suffix('.'))).is_some_and(|v|v.parse::<usize>().is_ok())
+fn winget_footer(value:&str)->Option<usize>{
+    value.strip_suffix(" upgrades available.").or_else(||value.strip_suffix(" upgrade available.")).or_else(||value.strip_prefix("Доступны обновления: ").and_then(|v|v.strip_suffix('.'))).and_then(|v|v.parse::<usize>().ok())
 }
 pub(super) fn parse_winget(text:&str,plan:&Plan)->Result<(Vec<Package>,bool),String>{
     if text=="\0winget-no-applications"{return Ok((vec![],false));}
@@ -44,10 +44,20 @@ pub(super) fn parse_winget(text:&str,plan:&Plan)->Result<(Vec<Package>,bool),Str
         return Err("WinGet table columns are incomplete or out of order.".into());
     }
     if !lines.get(header+1).is_some_and(|line|line.trim().len()>10&&line.trim().bytes().all(|b|b==b'-')){return Err("WinGet table separator is missing.".into());}
-    let mut rows=Vec::new();let mut partial=false;
+    let mut rows=Vec::new();let mut footer=None;
+    // Unrecognized pre-table diagnostics can mean that one repository failed.
+    let mut partial=lines[..header].iter().any(|line|{
+        let text=line.trim();
+        !text.is_empty()&&!text.chars().all(|c|matches!(c,'-'|'\\'|'|'|'/'|' '|'█'|'▒'|'░'))
+    });
     for line in lines.iter().skip(header+2){
         let trimmed=line.trim();
-        if trimmed.is_empty()||winget_footer(trimmed){continue;}
+        if trimmed.is_empty(){continue;}
+        if let Some(count)=winget_footer(trimmed){
+            if footer.replace(count).is_some(){partial=true;}
+            continue;
+        }
+        if footer.is_some(){partial=true;}
         if !line.chars().all(winget_width_known){partial=true;continue;}
         let chars:Vec<_>=line.chars().collect();
         let column=|start:usize,end:Option<usize>|->Option<String>{
@@ -67,7 +77,10 @@ pub(super) fn parse_winget(text:&str,plan:&Plan)->Result<(Vec<Package>,bool),Str
         if let Some(row)=package(&id,version.as_deref(),plan.source,plan.scope){rows.push(row);}else{partial=true;}
         if rows.len()>MAX_ROWS{rows.truncate(MAX_ROWS);partial=true;break;}
     }
-    if rows.is_empty(){partial=true;}
+    if let Some(count)=footer{
+        if !matches!(plan.output,Output::WingetUpdates)||count!=rows.len(){partial=true;}
+    }
+    if rows.is_empty()&&!(matches!(plan.output,Output::WingetUpdates)&&footer==Some(0)){partial=true;}
     Ok((rows,partial))
 }
 

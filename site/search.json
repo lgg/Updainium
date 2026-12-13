@@ -7,7 +7,7 @@
   {
     "title": "User guide — Install and update",
     "path": "guide/#install",
-    "text": "Install and update Download the Windows x64 portable ZIP from the verified release, compare its SHA-256 with SHA256SUMS, and extract to an app-specific directory. Keep updainium.portable next to the GUI and CLI. Windows binaries are not Authenticode-signed. Do not mix upstream and fork files. Get-FileHash .\\Updainium_*_x64_portable.zip -Algorithm SHA256 Use Track this portable Updainium to review a newer stable release. Fully quit the app before a manual replacement and keep app-data. The current public release is Windows only."
+    "text": "Install and update Download the Windows x64 portable ZIP from the verified release, compare its SHA-256 with SHA256SUMS, and extract to an app-specific directory. Keep updainium.portable next to the GUI and CLI. Windows binaries are not Authenticode-signed. Do not mix upstream and fork files. Get-FileHash .\\Updainium_x64_portable.zip -Algorithm SHA256 Use Track this portable Updainium to review a newer stable release. Fully quit the app before a manual replacement and keep app-data. The current public release is Windows only."
   },
   {
     "title": "User guide — Add your first app",
@@ -42,7 +42,7 @@
   {
     "title": "User guide — Collections and subscriptions",
     "path": "guide/#catalogs",
-    "text": "Collections and subscriptions The v2.0.3 candidate supports reviewed JSON collections. Open Catalogs, preview a public URL or a private GitHub file, select one compatible variant per app, then explicitly add or subscribe. Review additions, changes and removals; optionally enable refresh and new-entry notifications. Private offline preview is opt-in for a reviewed credential scope; accepted snapshots use a protected device-local cache and known revocation blocks stale content. Restored public subscriptions are paused. No automatic installation. See the publisher guide for the current contract and limitations."
+    "text": "Collections and subscriptions The v2.0.4 candidate supports reviewed JSON collections. Open Catalogs, preview a public URL or a private GitHub file, select one compatible variant per app, then explicitly add or subscribe. Review additions, changes and removals; optionally enable refresh and new-entry notifications. Private offline preview is opt-in for a reviewed credential scope; accepted snapshots use a protected device-local cache and known revocation blocks stale content. Restored public subscriptions are paused. No automatic installation. See the publisher guide for the current contract and limitations."
   },
   {
     "title": "User guide — Themes and appearance",
@@ -67,7 +67,7 @@
   {
     "title": "Developer documentation — Build and verify",
     "path": "developers/#build",
-    "text": "Build and verify Use a supported existing Node.js/Rust toolchain and platform-native Tauri prerequisites. On the approved Windows runner, no system toolchain installation is permitted. npm ci npm run check npm test cargo test --locked --manifest-path src-tauri/Cargo.toml Static website: run node scripts/build-site.mjs to produce validated local output. See the website authoring guide . Release gates and runner policy: RELEASE.md . No hosted compute for this fork."
+    "text": "Build and verify Use a supported existing Node.js/Rust toolchain and platform-native Tauri prerequisites. On the approved Windows runner, no system toolchain installation is permitted. npm ci npm run check npm test cargo test --locked --manifest-path src-tauri/Cargo.toml Static website: run node scripts/build-site.mjs to produce validated local output. See the website authoring guide . Release gates and runner policy: RELEASE.md . The approved application producer uses GitHub-hosted windows-2022. Publication reuses verified artifacts; Pages is a separate static deployment."
   },
   {
     "title": "Developer documentation — Providers and managers",
@@ -97,7 +97,7 @@
   {
     "title": "Catalog publisher guide — Versioned JSON contract",
     "path": "catalogs/#contract",
-    "text": "Versioned JSON contract Available in v2.0.3. Catalog previews and subscriptions never grant automatic installation. A manifest uses format updainium-catalog , version 1, stable catalog ID, name, author, app records, variants and named collections. Collections refer to app IDs and optional nested group IDs. Maximum 512 KiB, 500 apps, 1000 variants, depth 8. Unknown fields and cyclic references are rejected. Download the example manifest · JSON schema"
+    "text": "Versioned JSON contract Available in v2.0.4. Catalog previews and subscriptions never grant automatic installation. A manifest uses format updainium-catalog , version 1, stable catalog ID, name, author, app records, variants and named collections. Collections refer to app IDs and optional nested group IDs. Maximum 512 KiB, 500 apps, 1000 variants, depth 8. Unknown fields and cyclic references are rejected. Download the example manifest · JSON schema"
   },
   {
     "title": "Catalog publisher guide — Public hosting",
@@ -107,7 +107,7 @@
   {
     "title": "Catalog publisher guide — Private GitHub repository",
     "path": "catalogs/#private",
-    "text": "Private GitHub repository Use an existing GitHub API token with Contents: read permission for the chosen repository. Choose the shared Settings token or a dedicated read-only token for the exact repository/ref/path. Dedicated tokens are validated and saved in the OS vault, never in the manifest or URL. In Catalogs choose Private GitHub file, enter owner/private-catalog , the exact ref (for example main), and catalog.json . Review content before subscribing or adding. Private contents stay in memory; automatic refresh is opt-in and bound to the reviewed local credential. Reauthorize after changing credentials. Revoke pauses and clears evidence; a failed credential deletion is reported. Offline preview requires explicit opt-in and an already-reviewed scope; accepted snapshots persist in a bounded device-local cache. A catalog token does not authorize separate release repositories. Private references and contents are not exported with subscription backups. Do not publish private URLs without permission."
+    "text": "Private GitHub repository Use an existing GitHub API token with Contents: read permission for the chosen repository. Choose the shared Settings token or a dedicated read-only token for the exact repository/ref/path. Dedicated tokens are validated and saved in the OS vault, never in the manifest or URL. In Catalogs choose Private GitHub file, enter owner/private-catalog , the exact ref (for example main), and catalog.json . Review content before subscribing or adding. Accepted private snapshots and change baselines persist on this device (user-bound encryption on Windows, owner-only files on Unix); automatic refresh is opt-in and bound to the reviewed local credential. Reauthorize after changing credentials. Revoke pauses and clears evidence; a failed credential deletion is reported. Offline preview requires explicit opt-in and an already-reviewed scope; accepted snapshots persist in a bounded device-local cache. A catalog token does not authorize separate release repositories. Private references and contents are not exported with subscription backups. Do not publish private URLs without permission."
   },
   {
     "title": "Catalog publisher guide — Platform variants and collections",

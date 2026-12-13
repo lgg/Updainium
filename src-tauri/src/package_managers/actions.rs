@@ -179,6 +179,19 @@ fn require_history_attempt(root:&serde_json::Value,request:&NativeActionRequest,
     }
     Ok(())
 }
+fn require_reviewed_revisions(row:&serde_json::Value,request:&NativeActionRequest)->Result<(),String>{
+    let manager=&request.identity.manager;
+    let bound=request.kind!=Kind::Install&&matches!(manager.as_str(),"flatpak"|"snap");
+    if bound{
+        let from=request.expected_revision.as_deref().filter(|v|valid_revision(manager,v)).ok_or("Missing reviewed installed revision.")?;
+        if row["nativeInstalledRevision"].as_str()!=Some(from){return Err("Reviewed installed revision changed; refresh inventory.".into());}
+        if request.kind==Kind::Update{
+            let to=request.target_revision.as_deref().filter(|v|valid_revision(manager,v)).ok_or("Missing reviewed target revision.")?;
+            if from==to||row["nativeTargetRevision"].as_str()!=Some(to){return Err("Reviewed target revision changed; refresh inventory.".into());}
+        }else if request.target_revision.is_some(){return Err("Unexpected uninstall target revision.".into());}
+    }else if request.expected_revision.is_some()||request.target_revision.is_some(){return Err("Unexpected native revision evidence.".into());}
+    Ok(())
+}
 fn approved_catalog(directory:&Path,request:&NativeActionRequest,attempt_id:&str)->Result<(),String>{
     require_enabled(directory,&request.identity.manager)?;
     if !crate::external::valid_id(&request.source_id){return Err("Invalid catalog ID.".into());}
@@ -193,12 +206,7 @@ fn approved_catalog(directory:&Path,request:&NativeActionRequest,attempt_id:&str
     crate::tracked_authority::native(row)?;
     if !super::valid_catalog_binding(row){return Err("Saved native package binding is inconsistent. Review the catalog again.".into());}
     let identity:Identity=serde_json::from_value(row["packageIdentity"].clone()).map_err(|_|"Invalid saved native identity.")?;
-    let revision_bound=request.kind==Kind::Update&&matches!(request.identity.manager.as_str(),"flatpak"|"snap");
-    if revision_bound{
-        let from=request.expected_revision.as_deref().filter(|v|valid_revision(&request.identity.manager,v)).ok_or("Missing reviewed installed revision.")?;
-        let to=request.target_revision.as_deref().filter(|v|valid_revision(&request.identity.manager,v)).ok_or("Missing reviewed target revision.")?;
-        if from==to||row["nativeInstalledRevision"].as_str()!=Some(from)||row["nativeTargetRevision"].as_str()!=Some(to){return Err("Reviewed package revision changed; refresh inventory.".into());}
-    }else if request.expected_revision.is_some()||request.target_revision.is_some(){return Err("Unexpected native revision evidence.".into());}
+    require_reviewed_revisions(row,request)?;
     let options:Option<NativeOptions>=serde_json::from_value(row["nativeOptions"].clone()).map_err(|_|"Invalid saved native options.")?;
     if sources.iter().any(|other|other["id"].as_str()!=Some(request.source_id.as_str())&&serde_json::from_value::<Identity>(other["packageIdentity"].clone()).is_ok_and(|other|conflicting_slot(&identity,&other))){return Err("Conflicting native installation identities are tracked. Resolve the duplicate or competing source entries first.".into());}
     if identity!=request.identity||options.unwrap_or_default()!=request.options.clone().unwrap_or_default(){return Err("Native identity or options changed. Review again.".into());}
@@ -223,6 +231,7 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
     let installed_inventory=inventory(identity,false)?;
     let before=observed(&installed_inventory,identity)?;
     if before!=request.expected_installed{return Err("Installed version changed. Refresh and review the operation again.".into());}
+    if request.expected_revision.is_some()&&observed_revision(&installed_inventory,identity)?!=request.expected_revision{return Err("Installed revision changed. Refresh and review the operation again.".into());}
     if matches!(identity.manager.as_str(),"winget"|"msstore"){
         query::verify_winget_slot(&executable,&identity.manager,&identity.id,&identity.scope,before.as_deref())?;
     }
@@ -287,6 +296,15 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
     }else if identity.manager=="dnf"&&request.kind==Kind::Uninstall{
         query::verify_rpm_removal(&dirs,&identity.id,before.as_deref().ok_or("Missing installed RPM version.")?)?
     }else{executable};
+    // Revalidate the exact uninstall revision after other potentially slow native probes.
+    if request.kind==Kind::Uninstall&&request.expected_revision.is_some(){
+        let observed=match identity.manager.as_str(){
+            "flatpak"=>query::flatpak_installed_commit(&executable,&identity.scope,&format!("app/{}/{}",identity.id,identity.variant.as_deref().ok_or("Missing Flatpak architecture and branch.")?))?,
+            "snap"=>query::snap_revision(&executable,&identity.id,before.as_deref().ok_or("Missing installed Snap version.")?,true)?,
+            _=>return Err("Unexpected uninstall revision.".into()),
+        };
+        if request.expected_revision.as_deref()!=Some(observed.as_str()){return Err("Installed revision changed immediately before removal; review again.".into());}
+    }
     // Serialize the final catalog authorization and journal publication with
     // cooperating settings writes. Release before waiting for a native process.
     let settings_guard=crate::SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
@@ -555,5 +573,20 @@ mod tests{
     #[test]fn denies_flags_and_partial_pacman_upgrade(){
         let mut r=request();r.identity.id="--help".into();assert!(args(&r).is_err());
         let mut r=request();r.identity.manager="pacman".into();assert!(args(&r).is_err());
+    }
+}
+
+#[cfg(test)]
+mod removal_revision_tests{
+    use super::*;
+    #[test]fn uninstall_requires_exact_installed_revision_and_no_target(){
+        for (manager,from,changed) in [("snap","123".to_owned(),"124".to_owned()),("flatpak","a".repeat(64),"b".repeat(64))]{
+            let mut request=NativeActionRequest{source_id:"app".into(),identity:Identity{manager:manager.into(),id:"example".into(),source:"local".into(),scope:"user".into(),variant:None},kind:Kind::Uninstall,expected_installed:Some("1".into()),target:None,options:None,expected_revision:Some(from.clone()),target_revision:None};
+            let row=serde_json::json!({"nativeInstalledRevision":from});
+            assert!(require_reviewed_revisions(&row,&request).is_ok());
+            assert!(require_reviewed_revisions(&serde_json::json!({"nativeInstalledRevision":changed}),&request).is_err());
+            request.target_revision=Some(changed);assert!(require_reviewed_revisions(&row,&request).is_err());
+            request.target_revision=None;request.expected_revision=None;assert!(require_reviewed_revisions(&row,&request).is_err());
+        }
     }
 }

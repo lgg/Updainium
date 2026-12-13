@@ -13,10 +13,10 @@ const migrationWorkflow="b1089297014189bb3134b6c46c8c5f4759021958";
 const sha=/^[a-f0-9]{40}$/,digest=/^[a-f0-9]{64}$/;
 export const suites=["portable","cli","ghost","reclaim"];
 export const testGroups=["app","contracts","site"];
-const contractTests=new Set(["tests/releaseArtifacts.test.mjs","tests/releaseGate.test.mjs","tests/releaseWorkflow.test.mjs","tests/ciEvidence.test.mjs"]);
+const contractTests=new Set(["tests/releaseArtifacts.test.mjs","tests/releaseGate.test.mjs","tests/releaseWorkflow.test.mjs","tests/ciEvidence.test.mjs","tests/dependencyReview.test.mjs"]);
 const siteTests=new Set(["tests/site.test.mjs","tests/site-source.test.mjs"]);
 const integrationTests=new Set(["tests/portable-windows.ps1","tests/external-cli-windows.ps1","tests/ghost-zip-integration.ps1"]);
-const ciScripts=new Set(["scripts/ci-evidence.mjs","scripts/release-artifacts.mjs","scripts/release-gate.mjs","scripts/publish-windows-release.mjs","scripts/verify-cli.mjs","scripts/native-coverage.ps1","scripts/check-windows-runner.ps1","scripts/package-windows-portable.ps1","scripts/package-unix-cli.sh"]);
+const ciScripts=new Set(["scripts/ci-evidence.mjs","scripts/release-artifacts.mjs","scripts/release-gate.mjs","scripts/publish-windows-release.mjs","scripts/verify-cli.mjs","scripts/native-coverage.ps1","scripts/check-windows-runner.ps1","scripts/package-windows-portable.ps1","scripts/compile-windows-portable.ps1","scripts/dependency-review.mjs","scripts/distribution-notices.mjs","scripts/distribution-notices-data.json","scripts/package-unix-cli.sh"]);
 const siteScripts=new Set(["scripts/build-site.mjs","scripts/site-source.mjs"]);
 const isRequest=p=>/^\.github\/(?:audit-ci|release|ci)-request\.json$/.test(p);
 const isDoc=p=>p.startsWith("docs/")||/^[^/]+\.md$/i.test(p)||p==="SECURITY_CONTACTS";
@@ -31,12 +31,13 @@ export function testGroup(path){
 }
 export function inputIncludes(stage,p){
  if(isRequest(p))return false;
- const runtime=isRuntime(p);
+ const runtime=isRuntime(p)||p==="LEGAL.md";
  switch(stage){
+ case "security": return ["package.json","package-lock.json","src-tauri/Cargo.toml","src-tauri/Cargo.lock","scripts/dependency-review.mjs"].includes(p);
  case "app": return runtime||testGroup(p)==="app"||p.startsWith("tests/")&&!isTest(p)&&!integrationTests.has(p);
  case "native": return runtime&&(!p.startsWith("src/")||!/[.](?:ts|tsx|js|jsx|svelte|css|html)$/i.test(p))||p.startsWith("tests/")&&!isTest(p)&&!integrationTests.has(p)||p==="scripts/native-coverage.ps1"||p==="scripts/check-windows-runner.ps1";
- case "build": return runtime||p==="scripts/package-windows-portable.ps1"||p==="scripts/check-windows-runner.ps1";
- case "package": return inputIncludes("build",p)||p==="scripts/release-artifacts.mjs";
+ case "build": return runtime||p==="scripts/distribution-notices.mjs"||p==="scripts/distribution-notices-data.json"||p==="scripts/compile-windows-portable.ps1"||p==="scripts/check-windows-runner.ps1";
+ case "package": return inputIncludes("build",p)||p==="scripts/package-windows-portable.ps1"||p==="scripts/release-artifacts.mjs";
  case "contracts": return isGithub(p)||ciScripts.has(p)||contractTests.has(p)||["package.json","package-lock.json","src-tauri/Cargo.toml","src-tauri/Cargo.lock","src-tauri/tauri.conf.json"].includes(p);
  case "site": return isDoc(p)||isSite(p)||siteTests.has(p)||p.startsWith("static/")||p==="package.json"||p==="package-lock.json";
  case "portable":case "reclaim":case "cli":case "ghost":
@@ -101,9 +102,9 @@ export function eligibleRun(run){
  return run.workflow_id===workflowId&&run.path===workflowPath&&run.event==="push"&&run.status==="completed"&&run.actor?.login==="lgg"&&(!run.triggering_actor||run.triggering_actor.login==="lgg")&&run.head_repository?.full_name===repository&&
   (run.head_branch==="audit/fix-29"||/^release\/v\d+\.\d+\.\d+$/.test(run.head_branch??""))&&sha.test(run.head_sha??"")&&Number.isSafeInteger(run.id)&&run.id>0;
 }
-export function makePlan(current,history,currentSource,legacyReferenceSource){
- const keys=Object.fromEntries(["app","native","build","package","contracts","site",...suites].map(s=>[s,fingerprint(current,s)]));
- const result={app:null,native:null,contracts:null,site:null,raw:null,package:null,suites:[],keys};
+export function makePlan(current,history,currentSource,legacyReferenceSource,now=Date.now()){
+ const keys=Object.fromEntries(["app","native","build","package","contracts","site","security",...suites].map(s=>[s,fingerprint(current,s)]));
+ const result={app:null,native:null,contracts:null,site:null,security:null,securityCheckedAt:null,raw:null,package:null,suites:[],keys};
  const currentWorkflow=fileSha(current,workflowPath),currentPlanner=fileSha(current,"scripts/ci-evidence.mjs");
  let best=-1;
  for(const {run,entries,jobs,artifacts,workflowSource} of history){
@@ -116,6 +117,9 @@ export function makePlan(current,history,currentSource,legacyReferenceSource){
   if(!legacy&&!equalWorkflow&&!workflowSource)continue;
   const same=s=>fingerprint(entries,s)===keys[s];
   if(!job(jobs,"Verify exact authorized audit candidate"))continue;
+  const security=job(jobs,"Locked dependency advisory and license evidence");
+  const checked=Date.parse(security?.completed_at??"");
+  if(!result.security&&same("security")&&compatible("security")&&passed(security,"Review complete locked dependency graph")&&passed(security,"Retain dependency evidence")&&Number.isFinite(checked)&&checked<=now&&now-checked<=24*60*60*1000){result.security=run.id;result.securityCheckedAt=checked;}
   const front=jobs.find(j=>j.name==="Frontend typecheck and tests"&&["success","failure"].includes(j.conclusion));
   for(const [stage,actual,reused] of [["app","Run application JavaScript tests","Reuse application checks"],["contracts","Run release contract tests","Reuse release contracts"],["site","Run website contract tests","Reuse website contracts"]]){
    const legacyProof=legacyCompatible("frontend")&&passed(front,"Typecheck frontend")&&passed(front,"Run JavaScript tests once with coverage");
@@ -141,8 +145,9 @@ export function makePlan(current,history,currentSource,legacyReferenceSource){
  result.packageComplete=!!result.package&&suites.every(s=>result.suites.includes(s));
  return result;
 }
-export function publicationReady(plan){
- return !!(plan.app&&plan.native&&plan.package&&suites.every(s=>plan.suites.includes(s)));
+export function publicationReady(plan,now=Date.now()){
+ const checked=plan.securityCheckedAt;
+ return !!(plan.app&&plan.native&&plan.contracts&&plan.security&&Number.isFinite(checked)&&checked<=now&&now-checked<=24*60*60*1000&&plan.package&&suites.every(s=>plan.suites.includes(s)));
 }
 async function request(path){
  const token=process.env.GH_TOKEN;assert.ok(token,"Missing Actions read token");
