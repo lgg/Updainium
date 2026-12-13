@@ -4,7 +4,7 @@ $source = Join-Path $PSScriptRoot '../src-tauri/src/os_scheduler/windows.ps1'
 $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in @('Test-TaskBoolean','Test-TaskDuration','Test-OwnedSettings')) {
+foreach ($name in @('Test-TaskBoolean','Test-TaskDuration','Test-OwnedSettings','Test-OwnedTrigger')) {
     $definition = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name },$true)
     if (!$definition) { throw "Missing $name" }
     . ([scriptblock]::Create($definition.Extent.Text))
@@ -27,4 +27,19 @@ Assert-Policy ($valid.Replace('<StartWhenAvailable>true</StartWhenAvailable>',''
 Assert-Policy ($valid.Replace('<WakeToRun>false','<WakeToRun>true')) $false
 Assert-Policy ($valid.Replace('</Settings>','<RunOnlyIfIdle>true</RunOnlyIfIdle></Settings>')) $false
 Assert-Policy ($valid.Replace('</Settings>','<RestartOnFailure><Interval>PT1M</Interval><Count>2</Count></RestartOnFailure></Settings>')) $false
-'13 scheduler policy fixtures passed'
+$now = [DateTime]::new(2026,12,13,12,0,0)
+$trigger = '<TimeTrigger><Repetition><Interval>PT1M</Interval></Repetition><StartBoundary>2026-12-13T12:01:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>'
+function Assert-Trigger([string]$raw,[bool]$expected) {
+    [xml]$doc = $raw
+    if ((Test-OwnedTrigger $doc.TimeTrigger $now) -ne $expected) { throw "Unexpected trigger policy: $raw" }
+}
+Assert-Trigger $trigger $true
+Assert-Trigger ($trigger.Replace('PT1M','PT60S')) $true
+Assert-Trigger ($trigger.Replace('12:01:00','13:01:00')) $false
+Assert-Trigger ($trigger.Replace('2026-12-13T12:01:00','2026-02-31T12:01:00')) $false
+Assert-Trigger ($trigger.Replace('<StartBoundary>2026-12-13T12:01:00</StartBoundary>','')) $false
+Assert-Trigger ($trigger.Replace('</Repetition>','<Duration>PT1H</Duration></Repetition>')) $false
+Assert-Trigger ($trigger.Replace('</Repetition>','<StopAtDurationEnd>true</StopAtDurationEnd></Repetition>')) $false
+Assert-Trigger ($trigger.Replace('</TimeTrigger>','<RandomDelay>PT1H</RandomDelay></TimeTrigger>')) $false
+Assert-Trigger ($trigger.Replace('</TimeTrigger>','<ExecutionTimeLimit>PT0S</ExecutionTimeLimit></TimeTrigger>')) $false
+'22 scheduler policy fixtures passed'
