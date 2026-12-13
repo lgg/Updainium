@@ -146,23 +146,36 @@ pub(crate) async fn acknowledge_ordinary_action(app:tauri::AppHandle,token:Strin
 #[cfg(test)]
 mod tests{
     use super::*;
+    // Launch the real test executable as a controlled child, not a timed shell
+    // command. It remains alive until the supervising test releases its pipe.
+    #[test]fn ordinary_child_fixture(){
+        if std::env::var_os("UPDAINIUM_ORDINARY_CHILD_FIXTURE").as_deref()!=Some(std::ffi::OsStr::new("1")){return;}
+        let mut byte=[0u8;1];
+        std::io::stdin().read_exact(&mut byte).unwrap();
+        assert_eq!(byte,[1]);
+    }
     #[test]fn ordinary_child_retains_intent_and_supervision_until_actual_exit(){
         let dir=std::env::temp_dir().join(format!("updainium-ordinary-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
         fs::create_dir(&dir).unwrap();
         let settings=serde_json::json!({"version":1,"sources":[{"id":"fixture","url":"https://github.com/example/app","appIdentifier":"fixture"}]});
         fs::write(dir.join("settings.json"),settings.to_string()).unwrap();
         let cancelled=AtomicBool::new(false);
-        #[cfg(windows)]let command={let mut c=Command::new(std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe"));c.args(["/d","/c","ping -n 3 127.0.0.1 >nul"]);c};
-        #[cfg(not(windows))]let command={let mut c=Command::new("/bin/sleep");c.arg("2");c};
+        let mut command=Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact","ordinary_process::tests::ordinary_child_fixture","--nocapture"])
+            .env("UPDAINIUM_ORDINARY_CHILD_FIXTURE","1")
+            .stdin(std::process::Stdio::piped());
         let operation=admit().unwrap();
-        let child=spawn(&dir,"fixture","installer","1",command,&cancelled).unwrap();
+        let mut child=spawn(&dir,"fixture","installer","1",command,&cancelled).unwrap();
+        child.launch_result().unwrap();
         let before=read(&dir).unwrap().unwrap();
         assert!(before.supervised);assert_eq!(before.process_status,"running");assert!(require_idle(&dir).is_err());assert!(admit().is_err());
         assert!(guard_catalog_write(&dir,&settings).is_ok());
         let mut changed=settings.clone();changed["sources"][0]["url"]="https://github.com/example/other".into();
         assert!(guard_catalog_write(&dir,&changed).is_err());
         assert!(clear(&dir,&before.token).is_err());
-        let (_,token)=child.wait(&dir).unwrap();drop(operation);
+        child.child.stdin.take().unwrap().write_all(&[1]).unwrap();
+        let (status,token)=child.wait(&dir).unwrap();drop(operation);
+        assert!(status.success());
         let after=read(&dir).unwrap().unwrap();
         assert!(!after.supervised);assert_eq!(after.process_status,"exited");assert_ne!(before.token,token);
         assert!(clear(&dir,&before.token).is_err());clear(&dir,&token).unwrap();
