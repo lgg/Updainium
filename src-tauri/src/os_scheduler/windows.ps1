@@ -58,47 +58,7 @@ function Test-OwnedTrigger($trigger, [DateTime]$now) {
     $repetitions = @($trigger.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -eq 'Repetition' })
     if ($starts.Count -ne 1 -or $repetitions.Count -ne 1) { return $false }
     $text = $starts[0].InnerText.Trim()
-    if ($text -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})?
-    $task = Read-Task
-    if (!$task) { return 'missing' }
-    [xml]$xml = Export-ScheduledTask -TaskName $name -TaskPath '\'
-    $root = $xml.Task
-    $exec = @($root.Actions.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })
-    $triggers = @($root.Triggers.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })
-    $principals = @($root.Principals.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })
-    if ($root.RegistrationInfo.Description -cne $marker -or $exec.Count -ne 1 -or $exec[0].LocalName -ne 'Exec' -or
-        $exec[0].Command -ine $exe -or $exec[0].Arguments -cne 'automation-tick --json' -or $exec[0].WorkingDirectory -or
-        $triggers.Count -ne 1 -or !(Test-OwnedTrigger $triggers[0] (Get-Date)) -or
-        $principals.Count -ne 1 -or $principals[0].UserId -ine $sid -or
-        $principals[0].LogonType -cne 'InteractiveToken' -or $principals[0].RunLevel -cne 'LeastPrivilege' -or
-        !(Test-OwnedSettings $root.Settings)) { return 'conflict' }
-    if ((Test-TaskBoolean $root.Settings 'Enabled' $true $false) -or $task.State -eq 'Disabled') { return 'inactive' }
-    return 'registered'
-}
-$state = Read-State
-if ($action -eq 'inspect') { $state; return }
-if ($state -eq 'conflict') { 'conflict'; return }
-if ($action -eq 'disable') {
-    if ($state -ne 'missing') { Unregister-ScheduledTask -TaskName $name -TaskPath '\' -Confirm:$false }
-    Read-State; return
-}
-if ($action -ne 'enable') { throw 'Unknown scheduler action' }
-if ($state -eq 'registered') { $state; return }
-if ($state -eq 'inactive') { Enable-ScheduledTask -TaskName $name -TaskPath '\' | Out-Null; Read-State; return }
-$escaped = [Security.SecurityElement]::Escape($exe)
-$start = (Get-Date).AddMinutes(1).ToString('yyyy-MM-ddTHH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
-$xml = @"
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-<RegistrationInfo><Description>$marker</Description></RegistrationInfo>
-<Triggers><TimeTrigger><Repetition><Interval>PT1M</Interval></Repetition><StartBoundary>$start</StartBoundary><Enabled>true</Enabled></TimeTrigger></Triggers>
-<Principals><Principal id="Author"><UserId>$sid</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
-<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><Enabled>true</Enabled><WakeToRun>false</WakeToRun><ExecutionTimeLimit>PT15M</ExecutionTimeLimit></Settings>
-<Actions Context="Author"><Exec><Command>$escaped</Command><Arguments>automation-tick --json</Arguments></Exec></Actions>
-</Task>
-"@
-Register-ScheduledTask -TaskName $name -TaskPath '\' -Xml $xml | Out-Null
-Read-State
-) { return $false }
+    if ($text -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})?$') { return $false }
     try { $start = [Xml.XmlConvert]::ToDateTime($text,[Xml.XmlDateTimeSerializationMode]::Local) }
     catch { return $false }
     if ($start -gt $now.AddMinutes(2)) { return $false }
@@ -122,9 +82,7 @@ function Read-State {
     $principals = @($root.Principals.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })
     if ($root.RegistrationInfo.Description -cne $marker -or $exec.Count -ne 1 -or $exec[0].LocalName -ne 'Exec' -or
         $exec[0].Command -ine $exe -or $exec[0].Arguments -cne 'automation-tick --json' -or $exec[0].WorkingDirectory -or
-        $triggers.Count -ne 1 -or $triggers[0].LocalName -ne 'TimeTrigger' -or
-        !(Test-TaskDuration $triggers[0].Repetition 'Interval' ([TimeSpan]::FromMinutes(1))) -or $triggers[0].Repetition.Duration -or $triggers[0].EndBoundary -or
-        !(Test-TaskBoolean $triggers[0] 'Enabled' $true $true) -or $triggers[0].RandomDelay -or
+        $triggers.Count -ne 1 -or !(Test-OwnedTrigger $triggers[0] (Get-Date)) -or
         $principals.Count -ne 1 -or $principals[0].UserId -ine $sid -or
         $principals[0].LogonType -cne 'InteractiveToken' -or $principals[0].RunLevel -cne 'LeastPrivilege' -or
         !(Test-OwnedSettings $root.Settings)) { return 'conflict' }
