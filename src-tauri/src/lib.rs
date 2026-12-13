@@ -1147,7 +1147,7 @@ struct WindowLifecycle{
     exit_update:std::sync::Mutex<Option<(u64,self_update::PreparedExit)>>,
 }
 
-pub(crate) fn admit_gui_mutation(app:&tauri::AppHandle)->Result<shutdown_gate::MutationLease,String>{
+pub(crate) fn admit_gui_mutation<R:tauri::Runtime>(app:&tauri::AppHandle<R>)->Result<shutdown_gate::MutationLease,String>{
     app.state::<WindowLifecycle>().mutations.admit()
 }
 

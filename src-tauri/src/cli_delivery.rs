@@ -125,7 +125,7 @@ fn begin_at(dir:&Path,uri:&str)->Result<Request,String>{
     write_new(&path,&row)?;
     Ok(Request{id,path,digest:row.digest,created:row.created})
 }
-// Called under the GUI queue mutex, so replay cannot claim the same request twice.
+// Called by the bounded receipt worker for the URI's queue lane; exact URI digest binds replays to that lane.
 pub(crate) struct Claim{path:PathBuf,row:Receipt}
 fn live(row:&Receipt,now:u64)->bool{now>=row.created&&now-row.created<=LIFETIME}
 pub(crate) fn claim(config:&Path,id:&str,uri:&str)->Result<Claim,String>{
