@@ -117,18 +117,20 @@ fn revoke_cached_scope(cache:&mut Cache,config:&std::path::Path,scope:&str)->Res
 /// Serialize global token mutation against fetch and acceptance, preventing
 /// an old credential's snapshot from being republished after revocation.
 pub(crate) async fn change_global_credential<T:Send+'static>(
-    app:&tauri::AppHandle,tokens:&crate::github::ApiTokenState,next:Option<&str>,
+    app:&tauri::AppHandle,tokens:&crate::github::ApiTokenState,generation:u64,next:Option<&str>,
     operation:impl FnOnce()->Result<T,String>+Send+'static,
 )->Result<T,String>{
     let admission=crate::admit_gui_mutation(app)?;
     let state=app.state::<CatalogFetch>();
     let mut cache=state.0.clone().try_lock_owned().map_err(|_|"Another catalog refresh is active. Retry the credential change after it finishes.")?;
+    tokens.require_generation(generation)?;
     let previous=crate::github::api_token(tokens.clone()).await?;
-    if previous.as_deref()!=next{
+    tokens.require_generation(generation)?;
+    {
         let config=app.path().app_config_dir().map_err(|_|"Catalog cache directory unavailable.")?;
         if let Some(old)=previous.as_deref(){revoke_cached_scope(&mut cache,&config,&scope_for(old,"global"))?;}
         // Older versions might have left a baseline for a reused token.
-        if let Some(new)=next{revoke_cached_scope(&mut cache,&config,&scope_for(new,"global"))?;}
+        if let Some(new)=next.filter(|new|Some(*new)!=previous.as_deref()){revoke_cached_scope(&mut cache,&config,&scope_for(new,"global"))?;}
     }
     tauri::async_runtime::spawn_blocking(move||{let _admission=admission;let _cache=cache;operation()}).await.map_err(|_|"Credential worker failed.".to_owned())?
 }

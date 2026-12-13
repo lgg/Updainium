@@ -174,6 +174,7 @@ struct Session {
     token: Option<String>,
     login: Option<String>,
     generation: u64,
+    restore_blocked: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -440,6 +441,7 @@ async fn store_account(
         })?;
         session.token = Some(token);
         session.login = Some(login);
+        session.restore_blocked=false;
         Ok(())
     })
     .await
@@ -459,6 +461,7 @@ fn restore_saved_session(state: &GithubState) -> Result<Option<Account>, String>
         .0
         .lock()
         .map_err(|_| "GitHub session is unavailable.")?;
+    if session.restore_blocked{return Ok(None);}
     if session.token.is_none() {
         if let Some(saved) = state.1.load()? {
             session.token = Some(saved.token);
@@ -487,6 +490,7 @@ fn disconnect_session(state: &GithubState) -> Result<(), String> {
     let generation = session.generation.wrapping_add(1);
     *session = Session {
         generation,
+        restore_blocked:true,
         ..Default::default()
     };
     state.1.delete()
@@ -519,8 +523,22 @@ pub async fn github_connect_token(
     .await
 }
 
+#[derive(Default)]
+struct ApiTokenCache { cached:Option<Option<String>>, generation:u64 }
 #[derive(Clone)]
-pub struct ApiTokenState(Arc<Mutex<Option<Option<String>>>>, Arc<dyn TokenStore>);
+pub struct ApiTokenState(Arc<Mutex<ApiTokenCache>>, Arc<dyn TokenStore>);
+
+impl ApiTokenState {
+    fn begin_change(&self)->Result<u64,String>{
+        let mut state=self.0.lock().map_err(|_|"GitHub token state is unavailable.")?;
+        state.generation=state.generation.wrapping_add(1);
+        Ok(state.generation)
+    }
+    pub(crate) fn require_generation(&self,generation:u64)->Result<(),String>{
+        let state=self.0.lock().map_err(|_|"GitHub token state is unavailable.")?;
+        if state.generation!=generation{return Err("GitHub token change was superseded.".into());}Ok(())
+    }
+}
 
 impl Default for ApiTokenState {
     fn default() -> Self {
@@ -569,7 +587,7 @@ pub async fn api_token(state: ApiTokenState) -> Result<Option<String>, String> {
             .0
             .lock()
             .map_err(|_| "GitHub token state is unavailable.".to_owned())?;
-        cache.clone()
+        cache.cached.clone()
     };
     if let Some(token) = cached {
         return Ok(token);
@@ -584,26 +602,28 @@ fn load_api_token(state: &ApiTokenState) -> Result<Option<String>, String> {
         .0
         .lock()
         .map_err(|_| "GitHub token state is unavailable.")?;
-    if let Some(token) = cache.clone() {
+    if let Some(token) = cache.cached.clone() {
         return Ok(token);
     }
     let token = state.1.read()?;
-    *cache = Some(token.clone());
+    cache.cached = Some(token.clone());
     Ok(token)
 }
 
-fn store_api_token(state: &ApiTokenState, token: String) -> Result<(), String> {
+fn store_api_token(state: &ApiTokenState, generation:u64, token: String) -> Result<(), String> {
     let mut cache=state.0.lock().map_err(|_|"GitHub token state is unavailable.")?;
+    if cache.generation!=generation{return Err("GitHub token change was superseded.".into());}
     state.1.write(&token)?;
-    *cache=Some(Some(token));
+    cache.cached=Some(Some(token));
     Ok(())
 }
 
-fn remove_api_token(state: &ApiTokenState) -> Result<(), String> {
+fn remove_api_token(state: &ApiTokenState,generation:u64) -> Result<(), String> {
     let mut cache=state.0.lock().map_err(|_|"GitHub token state is unavailable.")?;
-    state.1.delete()?;
-    *cache=Some(None);
-    Ok(())
+    if cache.generation!=generation{return Err("GitHub token change was superseded.".into());}
+    // Never restore a token from a failing vault in this process after revocation.
+    cache.cached=Some(None);
+    state.1.delete()
 }
 
 async fn verify_api_token(token: &str) -> Result<(), String> {
@@ -642,16 +662,18 @@ pub async fn github_api_token_save(
     if token.is_empty() || token.len() > 512 || !token.bytes().all(|b|(33..=126).contains(&b)) {
         return Err("Enter a valid GitHub token.".into());
     }
+    let generation=state.begin_change()?;
     verify_api_token(&token).await?;
     let tokens=state.inner().clone();
     let reviewed=token.clone();
-    crate::shared_catalog::change_global_credential(&app,state.inner(),Some(&reviewed),move||store_api_token(&tokens,token)).await
+    crate::shared_catalog::change_global_credential(&app,state.inner(),generation,Some(&reviewed),move||store_api_token(&tokens,generation,token)).await
 }
 
 #[tauri::command]
 pub async fn github_api_token_clear(app:tauri::AppHandle,state: State<'_, ApiTokenState>) -> Result<(), String> {
+    let generation=state.begin_change()?;
     let tokens=state.inner().clone();
-    crate::shared_catalog::change_global_credential(&app,state.inner(),None,move||remove_api_token(&tokens)).await
+    crate::shared_catalog::change_global_credential(&app,state.inner(),generation,None,move||remove_api_token(&tokens,generation)).await
 }
 
 #[tauri::command]
@@ -1195,6 +1217,51 @@ mod tests {
         .is_err());
         assert!(credentials.load().unwrap().is_none());
         assert!(token(&state).is_err());
+    }
+
+    struct FailingDeleteCredentials;
+    impl CredentialStore for FailingDeleteCredentials{
+        fn load(&self)->Result<Option<SavedAccount>,String>{Ok(Some(SavedAccount{token:"old".into(),login:"alice".into()}))}
+        fn save(&self,_:&SavedAccount)->Result<(),String>{Ok(())}
+        fn delete(&self)->Result<(),String>{Err("vault locked".into())}
+    }
+    #[test]
+    fn failed_gist_disconnect_does_not_restore_revoked_session(){
+        let state=GithubState(Arc::default(),Arc::new(FailingDeleteCredentials),RequestRegistry::default());
+        assert!(restore_saved_session(&state).unwrap().is_some());
+        assert!(disconnect_session(&state).is_err());
+        assert!(restore_saved_session(&state).unwrap().is_none());
+        assert!(token(&state).is_err());
+        let generation=state.0.lock().unwrap().generation;
+        tauri::async_runtime::block_on(store_account(&state,"new".into(),&Account{login:"bob".into()},generation,None)).unwrap();
+        assert_eq!(token(&state).unwrap(),"new");
+    }
+    struct TestTokenStore(Mutex<Option<String>>,bool);
+    impl TokenStore for TestTokenStore{
+        fn read(&self)->Result<Option<String>,String>{Ok(self.0.lock().unwrap().clone())}
+        fn write(&self,token:&str)->Result<(),String>{*self.0.lock().unwrap()=Some(token.into());Ok(())}
+        fn delete(&self)->Result<(),String>{if self.1{return Err("vault locked".into());}*self.0.lock().unwrap()=None;Ok(())}
+    }
+    #[test]
+    fn delayed_token_save_cannot_resurrect_a_cleared_or_replaced_token(){
+        let state=ApiTokenState(Arc::default(),Arc::new(TestTokenStore(Mutex::new(Some("old".into())),false)));
+        let old=state.begin_change().unwrap();
+        let clear=state.begin_change().unwrap();
+        remove_api_token(&state,clear).unwrap();
+        assert!(store_api_token(&state,old,"stale".into()).is_err());
+        assert_eq!(load_api_token(&state).unwrap(),None);
+        let first=state.begin_change().unwrap();
+        let second=state.begin_change().unwrap();
+        store_api_token(&state,second,"new".into()).unwrap();
+        assert!(store_api_token(&state,first,"stale".into()).is_err());
+        assert_eq!(load_api_token(&state).unwrap().as_deref(),Some("new"));
+    }
+    #[test]
+    fn failed_api_token_delete_blocks_vault_reload_in_current_process(){
+        let state=ApiTokenState(Arc::default(),Arc::new(TestTokenStore(Mutex::new(Some("old".into())),true)));
+        let clear=state.begin_change().unwrap();
+        assert!(remove_api_token(&state,clear).is_err());
+        assert_eq!(load_api_token(&state).unwrap(),None);
     }
 
     #[test]
