@@ -2,6 +2,8 @@
  import {goto} from "$app/navigation";
  import {page} from "$app/state";
  import {tick} from "svelte";
+ import {invoke} from "@tauri-apps/api/core";
+ import {confirm} from "@tauri-apps/plugin-dialog";
  import {getCenter,type CenterControl} from "./operationCenter.svelte.ts";
  import {transferPercent} from "./transferPresentation";
  import {getSettings} from "./settings.svelte";
@@ -11,12 +13,32 @@
  import {showSnackbar} from "./snackbar.svelte";
  import {t} from "./i18n";
  let opened=$state(false),busy=$state(false),trigger=$state<HTMLButtonElement>(),panel=$state<HTMLElement>();
+ type OrdinaryReview={record:{sourceId:string,kind:"installer"|"uninstall",version:string},token:string,processStatus:"running"|"exited"|"unknown",supervised:boolean};
+ let pending=$state<OrdinaryReview|null>(null),pendingError=$state(""),pendingLoading=$state(false);
  const active=$derived(getCenter());
  const percent=$derived(transferPercent(active?.progress));
  const history=$derived(normalizeHistory(getSettings().operationHistory).slice().reverse().slice(0,12));
  const sourceFor=(entry:HistoryEntry)=>getSettings().sources.find(source=>source.id===entry.sourceId&&!!entry.sourceRef&&historySource(source)===entry.sourceRef&&(entry.installationBinding===undefined||directInstallationBinding(source)===entry.installationBinding));
  function close(){opened=false;trigger?.focus({preventScroll:true});}
- async function toggle(){if(opened){close();return;}opened=true;await tick();panel?.focus({preventScroll:true});}
+ async function refreshPending(){
+   if(pendingLoading)return;
+   pendingLoading=true;pendingError="";
+   try{pending=await invoke<OrdinaryReview|null>("pending_ordinary_action");}
+   catch(e){pending=null;pendingError=String(e);}
+   finally{pendingLoading=false;}
+ }
+ async function acknowledgePending(){
+   const reviewed=pending;
+   if(!reviewed||reviewed.supervised||reviewed.processStatus==="running"||pendingLoading||busy)return;
+   busy=true;
+   try{
+     if(!await confirm(t("operationCenter.ordinaryConfirm")))return;
+     await invoke("acknowledge_ordinary_action",{token:reviewed.token});
+     await refreshPending();
+   }catch(e){showSnackbar(String(e),6000,"error");await refreshPending();}
+   finally{busy=false;}
+ }
+ async function toggle(){if(opened){close();return;}opened=true;await tick();panel?.focus({preventScroll:true});void refreshPending();}
  async function control(action:CenterControl){
    const reviewed=active;if(!reviewed||busy||!reviewed.controls.includes(action))return;
    busy=true;try{await reviewed.control(action);}catch(e){showSnackbar(String(e),6000,"error");}finally{busy=false;}
@@ -56,6 +78,15 @@
      <div class="actions">{#each active.controls as action}<button type="button" disabled={busy} onclick={()=>control(action)}>{t(label(action))}{#if action==="cancel-queue"} · {t("updateAll.queueDetails")}{/if}</button>{/each}</div>
     </article>
    {:else}<p class="muted">{t("operationCenter.idle")}</p>{/if}
+   <h3>{t("operationCenter.ordinaryTitle")}</h3>
+   {#if pendingLoading}<p role="status">{t("settingsPage.working")}</p>{:else if pendingError}<p role="alert">{pendingError}</p>{:else if pending}
+     <article><strong>{getSettings().sources.find(source=>source.id===pending?.record.sourceId)?.repo??pending.record.sourceId}</strong>
+       <p>{t(pending.record.kind==="installer"?"operationCenter.ordinaryInstaller":"operationCenter.ordinaryUninstall")} · {pending.record.version}</p>
+       <p role="status">{t(pending.supervised||pending.processStatus==="running"?"operationCenter.ordinaryRunning":pending.processStatus==="exited"?"operationCenter.ordinaryExited":"operationCenter.ordinaryUnknown")}</p>
+       <div class="actions"><button type="button" disabled={busy||pendingLoading||pending.supervised||pending.processStatus==="running"} onclick={acknowledgePending}>{t("operationCenter.ordinaryAcknowledge")}</button></div>
+     </article>
+   {:else}<p class="muted">{t("operationCenter.ordinaryNone")}</p>{/if}
+   <div class="actions"><button type="button" disabled={pendingLoading||busy} onclick={refreshPending}>{t("operationCenter.ordinaryRefresh")}</button></div>
    <h3>{t("operations.title")}</h3>
    {#each history as entry,index (entry.id+":"+index)}
     {@const source=sourceFor(entry)}

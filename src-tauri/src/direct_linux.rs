@@ -132,7 +132,7 @@ fn ensure_removable(installed:&Installed)->Result<(),String>{
     }
     Ok(())
 }
-pub(crate) fn uninstall(id:&str,expected_version:&str)->Result<(),String>{
+pub(crate) fn uninstall_plan(id:&str,expected_version:&str)->Result<(Command,bool),String>{
     let deadline=Instant::now()+Duration::from_secs(30);
     let installed=observe(id,false,deadline)?.ok_or("No exact installed native package found.")?;
     crate::tracked_authority::require_reviewed_version(&installed.version,expected_version)?;
@@ -146,8 +146,8 @@ pub(crate) fn uninstall(id:&str,expected_version:&str)->Result<(),String>{
     // Native dpkg/rpm removal refuses dependency violations; do not ask APT to remove unrelated packages.
     let mut command=Command::new(elevate);command.arg(tool);
     match installed.manager{Manager::Debian=>{command.args(["--remove","--"]);},Manager::Rpm=>{command.args(["-e","--"]);}}
-    let status=command.arg(&installed.id).status().map_err(|e|e.to_string())?;
-    if status.success(){Ok(())}else{Err(format!("Native package removal exited with {status}."))}
+    command.arg(&installed.id);
+    Ok((command,false))
 }
 #[cfg(test)]mod tests{use super::*;
  #[test]fn direct_rpm_removal_respects_manager_protection(){

@@ -839,7 +839,17 @@
     "transfer": "Current file download",
     "idle": "No active downloads",
     "review": "Review application",
-    "reviewInstall": "Review installation"
+    "reviewInstall": "Review installation",
+    "ordinaryTitle": "Pending native installer or uninstaller",
+    "ordinaryInstaller": "Installer opened",
+    "ordinaryUninstall": "Uninstall requested",
+    "ordinaryRunning": "The original operation is still being supervised. Do not retry.",
+    "ordinaryExited": "The original process exited. Confirm the installer and any delegated process have stopped and refresh the installed state.",
+    "ordinaryUnknown": "Process state could not be confirmed. Review the operating system before retrying.",
+    "ordinaryAcknowledge": "Acknowledge after checking",
+    "ordinaryRefresh": "Refresh pending operation",
+    "ordinaryNone": "No pending ordinary native operation",
+    "ordinaryConfirm": "Confirm the installer, uninstaller and any delegated process have stopped. This only clears the recovery interlock; it does not mark installation or removal successful. Refresh installed state before retrying."
   },
   "themes": {
     "installedList": "Installed themes:\n{list}",

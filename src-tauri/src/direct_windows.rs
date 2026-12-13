@@ -126,13 +126,14 @@ fn plan(id:&str,entry:&Entry)->Result<(PathBuf,Vec<String>),String>{
     if matches!(name.as_str(),"cmd.exe"|"powershell.exe"|"pwsh.exe"|"wscript.exe"|"cscript.exe"|"mshta.exe"|"rundll32.exe"|"regsvr32.exe"|"msiexec.exe"|"explorer.exe"|"bash.exe"|"sh.exe"){return Err("Shell-based or indirect uninstall commands require native settings.".into());}
     Ok((local_exe(executable)?,args[1..].to_vec()))
 }
-pub(crate) fn uninstall(id:&str,expected_version:&str)->Result<(),String>{
+pub(crate) fn uninstall_plan(id:&str,expected_version:&str)->Result<(Command,bool),String>{
     let entry=read_entry(id,true)?.ok_or("No exact native uninstall entry found.")?;
     crate::tracked_authority::require_reviewed_version(&entry.version,expected_version)?;
     let (executable,args)=plan(id,&entry)?;
     if read_entry(id,true)?.as_ref()!=Some(&entry){return Err("Native uninstall entry changed; review again.".into());}
-    let status=Command::new(executable).args(args).creation_flags(0x08000000).status().map_err(|e|e.to_string())?;
-    if status.success()||entry.msi&&matches!(status.code(),Some(1641|3010)){Ok(())}else{Err(format!("Native uninstaller exited with {status}."))}
+    let mut command=Command::new(executable);
+    command.args(args).creation_flags(0x08000000);
+    Ok((command,entry.msi))
 }
 #[cfg(test)]mod tests{use super::*;
  #[test]fn missing_display_version_is_unknown_not_absent(){

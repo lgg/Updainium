@@ -54,7 +54,7 @@ pub(crate) fn version(identifier:&str)->Result<Option<String>,String>{
     if dict.get("pkgid").and_then(plist::Value::as_string)!=Some(identifier){return Err("Package receipt identity changed.".into());}
     confirmed_version(dict.get("pkg-version").and_then(plist::Value::as_string))
 }
-pub(crate) fn uninstall(identifier:&str,expected_version:&str)->Result<(),String>{
+pub(crate) fn uninstall_plan(identifier:&str,expected_version:&str)->Result<(Command,bool),String>{
     let paths=find_bundles(identifier)?;
     let [path]=paths.as_slice()else{return Err("Uninstall requires exactly one supported installed application bundle.".into());};
     let evidence=crate::installed_inventory::bundle_evidence(path)?;
@@ -64,9 +64,9 @@ pub(crate) fn uninstall(identifier:&str,expected_version:&str)->Result<(),String
     if crate::installed_inventory::bundle_evidence(path)?!=evidence{return Err("Bundle evidence changed before uninstall.".into());}
     // Pass the path as data, not executable AppleScript text.
     let script="on run argv\nset selectedApp to POSIX file (item 1 of argv)\ntell application \"Finder\" to delete selectedApp\nend run";
-    let status=Command::new("/usr/bin/osascript").args(["-e",script,"--"]).arg(path).status().map_err(|e|e.to_string())?;
-    if !status.success(){return Err(format!("Finder did not complete the uninstall request ({status})."));}
-    Ok(())
+    let mut command=Command::new("/usr/bin/osascript");
+    command.args(["-e",script,"--"]).arg(path);
+    Ok((command,false))
 }
 
 #[cfg(test)]mod tests{use super::*;

@@ -4,7 +4,7 @@ use serde::{Deserialize,Serialize};
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub(crate) struct Identity{pub pid:u32,pub creation:String}
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
-pub(super) enum State{Running,Exited,Unknown}
+pub(crate) enum State{Running,Exited,Unknown}
 impl State{pub fn label(self)->&'static str{match self{Self::Running=>"running",Self::Exited=>"exited",Self::Unknown=>"unknown"}}}
 #[cfg(target_os="linux")]
 fn observed(pid:u32)->Result<Option<String>,String>{
@@ -62,7 +62,7 @@ fn observed(_:u32)->Result<Option<String>,String>{Err("Process identity unsuppor
 pub(super) fn capture(pid:u32)->Option<Identity>{observed(pid).ok().flatten().map(|creation|Identity{pid,creation})}
 /// Capture from the actual unreaped child, rather than reopening an
 /// untrusted PID that may already have been recycled on Windows.
-pub(super) fn capture_child(child:&std::process::Child)->Option<Identity>{
+pub(crate) fn capture_child(child:&std::process::Child)->Option<Identity>{
     #[cfg(windows)]{
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::{Foundation::FILETIME,System::Threading::GetProcessTimes};
@@ -74,7 +74,7 @@ pub(super) fn capture_child(child:&std::process::Child)->Option<Identity>{
     }
     #[cfg(not(windows))]{capture(child.id())}
 }
-pub(super) fn status(identity:Option<&Identity>)->State{
+pub(crate) fn status(identity:Option<&Identity>)->State{
     let Some(identity)=identity else{return State::Unknown;};
     match observed(identity.pid){Ok(Some(value)) if value==identity.creation=>State::Running,Ok(_)=>State::Exited,Err(_)=>State::Unknown}
 }

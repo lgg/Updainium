@@ -2,7 +2,7 @@
 use super::{actions::{Identity,Kind},adapters};
 use serde::{Deserialize,Serialize};
 use std::{fs,io::{Read,Write},path::Path};
-mod process_identity;
+pub(crate) mod process_identity;
 const NAME:&str="native-package-pending.json";
 const MAX:u64=16*1024;
 #[derive(Clone,Debug,PartialEq,Eq,Deserialize,Serialize)]
@@ -45,7 +45,7 @@ fn valid(record:&PendingNative)->bool{
         match (&record.from_revision,&record.to_revision){(None,None)=>true,(Some(from),None)=>record.schema==2&&record.kind==Kind::Uninstall&&super::actions::valid_revision(&record.identity.manager,from),(Some(from),Some(to))=>record.schema==2&&record.kind==Kind::Update&&from!=to&&super::actions::valid_revision(&record.identity.manager,from)&&super::actions::valid_revision(&record.identity.manager,to),_=>false}&&
         match record.kind{Kind::Install=>record.from.is_none(),Kind::Update=>record.from.is_some()&&record.to.is_some(),Kind::Uninstall=>record.from.is_some()&&record.to.is_none()}
 }
-fn sync_directory(dir:&Path)->Result<(),String>{
+pub(crate) fn sync_directory(dir:&Path)->Result<(),String>{
     #[cfg(unix)] {fs::File::open(dir).and_then(|f|f.sync_all()).map_err(|_|"Cannot flush the native operation journal.")?;}
     #[cfg(not(unix))] {let _=dir;}
     Ok(())
@@ -72,6 +72,7 @@ pub(super) fn read(dir:&Path)->Result<Option<PendingReview>,String>{
     Ok(Some(PendingReview{record,token:crate::external_store::content_revision(&content),process_status,supervised:super::actions::ACTION.try_lock().is_err(),elapsed_ms}))
 }
 pub(super) fn require_idle(dir:&Path)->Result<(),String>{
+    crate::ordinary_process::require_idle(dir)?;
     if read(dir)?.is_some(){return Err("A previous native package operation needs review. Confirm that its installer has stopped before retrying.".into());}
     Ok(())
 }
@@ -98,6 +99,7 @@ fn preserves_pending(record:&PendingNative,next:&serde_json::Value)->bool{
        exact(&entry["from"],record.from.as_deref())&&exact(&entry["to"],expected_to)&&exact(&entry["fromRevision"],record.from_revision.as_deref())&&exact(&entry["toRevision"],record.to_revision.as_deref())
 }
 pub(super) fn guard_catalog_write(dir:&Path,next:&serde_json::Value)->Result<(),String>{
+    crate::ordinary_process::guard_catalog_write(dir,next)?;
     let Some(pending)=read(dir)?else{return Ok(());};
     if !preserves_pending(&pending.record,next){return Err("A pending native operation requires reconciliation before changing or removing its catalog evidence.".into());}
     let current=crate::external_store::read_settings(dir)?.ok_or("Pending native operation catalog is unavailable.")?;
@@ -112,7 +114,7 @@ pub(super) fn guard_catalog_write(dir:&Path,next:&serde_json::Value)->Result<(),
 // Publish a complete, flushed file without replacing an unresolved operation.
 // A crash before publication leaves only an uncommitted staging file.
 #[cfg(target_os="linux")]
-fn publish_new(from:&Path,to:&Path)->std::io::Result<()>{
+pub(crate) fn publish_new(from:&Path,to:&Path)->std::io::Result<()>{
     use std::{ffi::CString,os::unix::ffi::OsStrExt};
     let from=CString::new(from.as_os_str().as_bytes())?;
     let to=CString::new(to.as_os_str().as_bytes())?;
@@ -120,7 +122,7 @@ fn publish_new(from:&Path,to:&Path)->std::io::Result<()>{
     else{Err(std::io::Error::last_os_error())}
 }
 #[cfg(target_os="macos")]
-fn publish_new(from:&Path,to:&Path)->std::io::Result<()>{
+pub(crate) fn publish_new(from:&Path,to:&Path)->std::io::Result<()>{
     use std::{ffi::CString,os::unix::ffi::OsStrExt};
     let from=CString::new(from.as_os_str().as_bytes())?;
     let to=CString::new(to.as_os_str().as_bytes())?;
@@ -130,7 +132,7 @@ fn publish_new(from:&Path,to:&Path)->std::io::Result<()>{
     else{Err(std::io::Error::last_os_error())}
 }
 #[cfg(windows)]
-fn publish_new(from:&Path,to:&Path)->std::io::Result<()>{
+pub(crate) fn publish_new(from:&Path,to:&Path)->std::io::Result<()>{
     use std::os::windows::ffi::OsStrExt;
     #[link(name="kernel32")]
     extern "system"{fn MoveFileExW(from:*const u16,to:*const u16,flags:u32)->i32;}
@@ -140,7 +142,7 @@ fn publish_new(from:&Path,to:&Path)->std::io::Result<()>{
     else{Err(std::io::Error::last_os_error())}
 }
 #[cfg(not(any(target_os="linux",target_os="macos",windows)))]
-fn publish_new(_: &Path,_: &Path)->std::io::Result<()>{
+pub(crate) fn publish_new(_: &Path,_: &Path)->std::io::Result<()>{
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"Atomic no-replace journal publication is unavailable."))
 }
 pub(super) fn begin(dir:&Path,record:&PendingNative)->Result<String,String>{

@@ -43,6 +43,7 @@ mod gist_git;
 mod process;
 mod portable;
 mod installer_location;
+mod ordinary_process;
 mod installation_link;
 mod installed_inventory;
 mod tracked_authority;
@@ -469,6 +470,8 @@ pub fn run() {
             package_managers::pending_package_action,
             package_managers::acknowledge_package_action,
             package_managers::finish_verified_package_action,
+            ordinary_process::pending_ordinary_action,
+            ordinary_process::acknowledge_ordinary_action,
             package_managers::extension::package_adapter_preview,
             package_managers::extension::package_adapter_register,
             package_managers::extension::package_adapter_list,
@@ -1381,38 +1384,52 @@ pub(crate) fn validate_identifier(identifier: &str) -> Result<(), String> {
 #[tauri::command]
 async fn uninstall_app(app:tauri::AppHandle,identifier:String,source_id:String,source_url:String,expected_version:String)->Result<(),String>{
     validate_identifier(&identifier)?;
-    tauri::async_runtime::spawn_blocking(move||{
+    let cancelled=Arc::new(AtomicBool::new(false));
+    let _cancel_on_drop=request_registry::CancelOnDrop(cancelled.clone());
+    let worker=tauri::async_runtime::spawn_blocking(move||{
         let _admission=admit_gui_mutation(&app)?;
         let state=app.state::<DownloadsState>();
-        let _transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
+        let transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
+        let _operation=ordinary_process::admit()?;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        let settings=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
         package_managers::require_native_idle(&config)?;
         let raw=external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
         let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
         tracked_authority::reviewed_direct_uninstall(&root,&source_id,&source_url,&identifier,&expected_version)?;
-        uninstall_app_inner(&identifier,&expected_version)
-    }).await.map_err(|_|"Native uninstall worker failed; refresh installation state.".to_owned())?
+        let (command,msi)=uninstall_app_plan(&identifier,&expected_version)?;
+        let owned=ordinary_process::spawn(&config,&source_id,"uninstall",&expected_version,command,&cancelled)?;
+        drop(settings);
+        // Uninstallers do not consume the installer cache. The durable journal
+        // and worker-owned mutation lease still exclude conflicting mutations.
+        drop(transfer);
+        let (status,token)=owned.wait(&config)?;
+        if !status.success()&&!(msi&&matches!(status.code(),Some(1641|3010))){
+            return Err("The native uninstaller exited without success. Review the installed state in Downloads and operations.".into());
+        }
+        let removed={
+            #[cfg(target_os="macos")] {installed_macos_version(&identifier)?}
+            #[cfg(windows)] {installed_windows_version(&identifier,None)?}
+            #[cfg(target_os="linux")] {installed_linux_version(&identifier,false)?}
+            #[cfg(not(any(windows,target_os="macos",target_os="linux")))] {Some(expected_version.clone())}
+        };
+        if removed.is_some(){return Err("Uninstaller exited, but removal could not be verified. Review the pending operation.".into());}
+        let _settings=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
+        ordinary_process::clear(&config,&token)?;
+        Ok(())
+    });
+    match tokio::time::timeout(Duration::from_secs(120),worker).await{
+        Ok(result)=>result.map_err(|_|"Native uninstall worker failed; refresh installation state.".to_owned())?,
+        Err(_)=>Err("Uninstall observation timed out. The original process, if started, remains supervised. Review Downloads and operations before retrying.".into())
+    }
 }
-fn uninstall_app_inner(identifier:&str,expected_version:&str)->Result<(),String>{
-
-    #[cfg(target_os = "macos")]
-    {
-        return direct_macos::uninstall(identifier,expected_version);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        return direct_windows::uninstall(identifier,expected_version);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        return uninstall_linux_app(identifier,expected_version);
-    }
+fn uninstall_app_plan(identifier:&str,expected_version:&str)->Result<(Command,bool),String>{
+    #[cfg(target_os="macos")] {return direct_macos::uninstall_plan(identifier,expected_version);}
+    #[cfg(windows)] {return direct_windows::uninstall_plan(identifier,expected_version);}
+    #[cfg(target_os="linux")] {return direct_linux::uninstall_plan(identifier,expected_version);}
     #[allow(unreachable_code)]
     Err("Uninstalling apps is not supported on this operating system.".into())
 }
-
-#[cfg(target_os = "linux")]
-fn uninstall_linux_app(identifier:&str,expected_version:&str)->Result<(),String>{direct_linux::uninstall(identifier,expected_version)}
 
 #[cfg(target_os = "macos")]
 fn installed_macos_version(identifier:&str)->Result<Option<String>,String>{direct_macos::version(identifier)}
