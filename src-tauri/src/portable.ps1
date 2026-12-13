@@ -278,22 +278,106 @@ function Choose-Executable([string]$root, [string]$requested, $old) {
     if (!$examples) { Fail 'No EXE found in the ZIP archive.' }
     Fail "No unique EXE found. Specify the executable path relative to the extracted folder. Candidates: $examples"
 }
+function Initialize-ProcessPath {
+    if ('Updainium.ProcessPath' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace Updainium {
+    public static class ProcessPath {
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint size, uint flags);
+        public static string Final(string path) {
+            using (var file = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+                if (file.IsInvalid) return null;
+                var output = new StringBuilder(32768);
+                uint length = GetFinalPathNameByHandleW(file, output, (uint)output.Capacity, 0);
+                if (length == 0 || length >= output.Capacity) return null;
+                string result = output.ToString();
+                return result.StartsWith(@"\\?\") ? result.Substring(4) : result;
+            }
+        }
+    }
+}
+'@
+}
+function Known-ProcessNames([string]$root) {
+    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    if (!(Check-Item $root)) { return ,$names }
+    if (Check-Item (Join-Path $root $marker)) {
+        $manifest = Read-Manifest $root
+        foreach ($entry in @($manifest.files)) {
+            $name = [IO.Path]::GetFileName([string]$entry.path)
+            if ($name -match '\.exe$') { $null = $names.Add($name) }
+        }
+    } else {
+        foreach ($entry in @(Safe-Tree $root | Where-Object { $_.Extension -ieq '.exe' })) {
+            $null = $names.Add($entry.Name)
+        }
+    }
+    return ,$names
+}
+# Classify a single process using reviewed names only for unresolved identity.
+# A same-name executable at a confirmed different path is not a match.
+function Classify-PortableProcess([string]$root,[string]$canonicalRoot,$names,[string]$name,[string]$path,[scriptblock]$resolve) {
+    $plausible = $names.Contains($name)
+    if (!$plausible -and $name -match '^(.{1,6})~[0-9]+\.exe$') {
+        $prefix = $Matches[1]
+        $plausible = @($names | Where-Object { (($_ -replace '[^a-zA-Z0-9.]','')).StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+    }
+    if (!$path) { if ($plausible) { return 'unknown' } else { return 'unrelated' } }
+    $normalized = $path
+    if ($normalized.StartsWith('\\?\')) { $normalized = $normalized.Substring(4) }
+    if ($normalized.StartsWith($root + '\',[StringComparison]::OrdinalIgnoreCase) -or
+        $normalized.StartsWith($canonicalRoot + '\',[StringComparison]::OrdinalIgnoreCase)) { return 'running' }
+    # Resolve known executable names and short/device aliases using a read-only
+    # native handle. Do not equate inaccessible identity with confirmed absence.
+    if (!$plausible -and $normalized -notmatch '~[0-9]+' -and $normalized -match '^[A-Za-z]:\\') { return 'unrelated' }
+    $resolved = & $resolve $path
+    if (!$resolved) { if ($plausible) { return 'unknown' } else { return 'unrelated' } }
+    if ($resolved.StartsWith($canonicalRoot + '\',[StringComparison]::OrdinalIgnoreCase)) { return 'running' }
+    return 'unrelated'
+}
 function Running-Processes([string]$root) {
+    Initialize-ProcessPath
+    $canonicalRoot = $root
+    if (Check-Item $root) {
+        $canonicalRoot = [Updainium.ProcessPath]::Final($root)
+        if (!$canonicalRoot) { Fail 'Cannot confirm the managed process root identity.' }
+    }
+    $names = Known-ProcessNames $root
     Add-Type -AssemblyName System.Management
     $searcher = [System.Management.ManagementObjectSearcher]::new('SELECT Name, ExecutablePath, ProcessId FROM Win32_Process')
+    $searcher.Options.Timeout = [TimeSpan]::FromSeconds(5)
+    $known = New-Object 'System.Collections.Generic.List[object]'
+    $unknown = $false
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $count = 0
     try {
         $processes = $searcher.Get()
         try {
             foreach ($process in $processes) {
                 try {
+                    $count++
+                    if ($count -gt 32768 -or $clock.Elapsed.TotalSeconds -gt 10) { Fail 'Portable process inventory incomplete.' }
                     $path = [string]$process['ExecutablePath']
-                    if ($path -and $path.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) {
-                        [PSCustomObject]@{ name = [string]$process['Name']; path = $path; id = [uint32]$process['ProcessId'] }
-                    }
+                    $name = [string]$process['Name']
+                    $state = Classify-PortableProcess $root $canonicalRoot $names $name $path { param($value) [Updainium.ProcessPath]::Final($value) }
+                    if ($state -eq 'running') {
+                        $observed = [Updainium.ProcessPath]::Final($path)
+                        if (!$observed) { $observed = $path }
+                        $known.Add([PSCustomObject]@{ name = $name; path = $observed; id = [uint32]$process['ProcessId'] })
+                    } elseif ($state -eq 'unknown') { $unknown = $true }
                 } finally { $process.Dispose() }
             }
         } finally { $processes.Dispose() }
     } finally { $searcher.Dispose() }
+    if ($unknown -and !$known.Count) { Fail 'Cannot confirm that the managed portable application is stopped; a possible process has an inaccessible executable path.' }
+    $known
 }
 function Assert-Stopped([string]$root) {
     $running = @(Running-Processes $root)
