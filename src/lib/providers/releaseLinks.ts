@@ -1,15 +1,7 @@
 import type { Provider, Release, SourceReference } from "./types.ts";
 import { validReviewTag } from "../releaseReview.ts";
 
-function httpsUrl(value: string | undefined): URL | undefined {
-  if (!value) return undefined;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash ? url : undefined;
-  } catch {
-    return undefined;
-  }
-}
+import {httpsRepositoryUrl as httpsUrl} from "../httpsRepositoryUrl.ts";
 
 export function repositoryPageUrl(value: string): string | undefined {
   const url = httpsUrl(value);

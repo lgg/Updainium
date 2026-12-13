@@ -25,3 +25,10 @@ test("merge elevates provenance only and preserves exact local execution and cre
  assert.equal(mergeBackupProvenance(merged,{}),merged);
  assert.equal(mergeBackupProvenance(local,{}),local);
 });
+
+
+test("empty query/fragment delimiters and repaired authority syntax are rejected",()=>{
+ const root="https://github.com/owner/app";
+ for(const value of [root+"?",root+"#",root.replace("/owner/app","/owner\\app"),"https:github.com/owner/app","https:///github.com/owner/app","https://@github.com/owner/app",root+" name"]){assert.throws(()=>backupRepositoryUrl(value),undefined,value);}
+ assert.equal(backupRepositoryUrl(root+"%20name").href,root+"%20name");
+});

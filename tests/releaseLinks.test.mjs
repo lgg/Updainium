@@ -64,3 +64,19 @@ test("stored release links require the exact tag and provider route", () => {
   const ref = giteaProvider.reference(new URL(repo));
   assert.equal(storedReleasePageUrl(giteaProvider, ref, "v1", repo + "/-/releases/v1"), repo + "/-/releases/v1");
 });
+
+
+test("repository and stored release URLs reject silently repaired raw syntax",()=>{
+ const repo="https://github.com/owner/app";
+ const ref=githubProvider.reference(new URL(repo));
+ const exact=repo+"/releases/tag/v1";
+ for(const value of [repo+"?",repo+"#",repo+"\t",repo.replace("/owner/app","/owner\\app"),"https:github.com/owner/app","https:///github.com/owner/app","https://@github.com/owner/app"]){
+  assert.equal(repositoryPageUrl(value),undefined,value);
+ }
+ for(const value of [exact+"?",exact+"#",exact+"\t",exact.replace("releases/tag","releases\\tag")," "+exact]){
+  assert.equal(repositoryChildUrl(repo,value),undefined,value);
+  assert.equal(storedReleasePageUrl(githubProvider,ref,"v1",value),undefined,value);
+ }
+ const tag="v1?review#1";
+ assert.equal(resolveReleasePageUrl(githubProvider,ref,{tag_name:tag,assets:[]}),repo+"/releases/tag/v1%3Freview%231");
+});

@@ -94,7 +94,11 @@ pub(crate) fn outbound_backup(content:&str)->Result<String,String>{
             if !crate::package_managers::valid_catalog_binding(row){return Err("Invalid native backup identity.".into());}
             crate::package_managers::catalog_identity_key(identity).ok_or("Invalid native backup identity.")?
         }else{
-            if url.trim()!=url||url.chars().any(|c|c=='\u{feff}'){return Err("Invalid portable repository URL.".into());}
+            let authority=url.get(..8).filter(|prefix|prefix.eq_ignore_ascii_case("https://")).and_then(|_|url.get(8..)).and_then(|rest|rest.split('/').next());
+            if authority.is_none_or(|value|value.is_empty()||value.contains('@'))||url.trim()!=url||
+                url.chars().any(|c|c=='\u{feff}'||c==' '||c=='\\'||c=='?'||c=='#'){
+                return Err("Invalid portable repository URL.".into());
+            }
             let parsed=crate::external::repository_url(url)?;
             let key=parsed.as_str().strip_suffix('/').unwrap_or(parsed.as_str());
             if parsed.host_str()==Some("github.com"){key.to_lowercase()}else{key.to_owned()}
@@ -337,6 +341,9 @@ mod tests{
         assert!(outbound_backup(&bad.to_string()).is_err());
         for url in ["https://github.com/owner/a\tb".to_owned()," https://github.com/owner/app".to_owned(),"https://github.com/owner/app\u{0085}".to_owned(),format!("https://github.com/owner/{}","a".repeat(4096)),format!("https://github.com/owner/{}","é".repeat(2048))]{
             let mut bad=base.clone();bad["sources"][0]["url"]=json!(url);assert!(outbound_backup(&bad.to_string()).is_err());
+        }
+        for url in ["https://github.com/owner/app?","https://github.com/owner/app#","https://github.com/owner\\app","https:github.com/owner/app","https:///github.com/owner/app","https://@github.com/owner/app","https://github.com/owner/app name"]{
+            let mut bad=base.clone();bad["sources"][0]["url"]=json!(url);assert!(outbound_backup(&bad.to_string()).is_err(),"{url}");
         }
         let mut dup=base.clone();dup["sources"].as_array_mut().unwrap().push(json!({"id":"other","repo":"Owner/App","url":"https://github.com/Owner/App/"}));
         assert!(outbound_backup(&dup.to_string()).is_err());

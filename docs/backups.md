@@ -133,3 +133,6 @@ A merge preserves existing local installation routes and release credentials. If
 
 
 Shared Gist imports read the latest revision. A URL pinned to a historical revision is rejected rather than silently restoring current content; use the signed-in revision history to preview and restore an older revision. The portable sync hash treats derived GitHub repository labels with or without the generated hostname prefix as the same repository label, while preserving custom display labels. Existing baselines using the old derived-label projection can require a fresh no-write comparison or manual review.
+
+
+Repository backup identities and release-page links reject raw empty query/fragment delimiters, backslashes, embedded ASCII whitespace, missing HTTPS authority, and explicit user-info syntax even if a browser would normalize them. Legitimate percent-encoded path characters are preserved; an exact release tag may still contain encoded question/hash characters.
