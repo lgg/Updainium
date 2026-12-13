@@ -652,6 +652,115 @@ mod tests {
         drop(guard);
         assert!(waiting.await.is_err());
     }
+    // Disposable HTTP fixtures only: production URL validation stays HTTPS-only.
+    // The test owns both listeners and synchronizes on actual accepted requests.
+    fn local_response(
+        responses:Vec<(&'static str,&'static str)>,
+        hold_first:bool,
+    )->(Url,tokio::sync::mpsc::UnboundedReceiver<String>,std::sync::mpsc::Sender<()>,std::thread::JoinHandle<usize>){
+        use std::{io::{Read,Write},net::TcpListener};
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url=Url::parse(&format!("http://{}/releases",listener.local_addr().unwrap())).unwrap();
+        let (seen_tx,seen_rx)=tokio::sync::mpsc::unbounded_channel();
+        let (release_tx,release_rx)=std::sync::mpsc::channel();
+        let worker=std::thread::spawn(move||{
+            let deadline=Instant::now()+Duration::from_secs(8);
+            let mut count=0;
+            for (status,body) in responses{
+                let mut stream=loop{
+                    match listener.accept(){
+                        Ok((stream,_))=>break stream,
+                        Err(err) if err.kind()==std::io::ErrorKind::WouldBlock&&Instant::now()<deadline=>std::thread::sleep(Duration::from_millis(5)),
+                        Err(err)=>panic!("fixture accept: {err}"),
+                    }
+                };
+                stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+                stream.set_write_timeout(Some(Duration::from_secs(4))).unwrap();
+                let mut header=Vec::new();
+                while !header.ends_with(b"\r\n\r\n"){
+                    assert!(header.len()<16384);
+                    let mut byte=[0];
+                    stream.read_exact(&mut byte).unwrap();header.push(byte[0]);
+                }
+                seen_tx.send(String::from_utf8(header).unwrap()).unwrap();
+                if hold_first&&count==0{release_rx.recv_timeout(Duration::from_secs(5)).unwrap();}
+                write!(stream,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                count+=1;
+            }
+            count
+        });
+        (url,seen_rx,release_tx,worker)
+    }
+    fn local_client()->Client{
+        Client::builder().no_proxy().timeout(Duration::from_secs(6)).build().unwrap()
+    }
+    async fn seen_request(rx:&mut tokio::sync::mpsc::UnboundedReceiver<String>)->String{
+        tokio::time::timeout(Duration::from_secs(3),rx.recv()).await.unwrap().unwrap()
+    }
+    #[tokio::test]
+    async fn independent_origins_and_same_key_cache_are_not_globally_serialized(){
+        let (a,mut a_seen,a_release,a_worker)=local_response(vec![("200 OK","[1]")],true);
+        let (b,mut b_seen,_b_release,b_worker)=local_response(vec![("200 OK","[2]")],false);
+        let cache=PageCache::default();let client=local_client();
+        let first=fetch_one(&cache,&client,a.clone(),None,false,false);
+        tokio::pin!(first);
+        // Poll the request concurrently with the accept signal, without relying
+        // on wall-clock timings to establish which request arrived first.
+        tokio::select!{
+            _=seen_request(&mut a_seen)=>{},
+            _=&mut first=>panic!("held response finished before release"),
+        }
+        let same=fetch_one(&cache,&client,a.clone(),None,false,false);
+        tokio::pin!(same);
+        assert!(tokio::time::timeout(Duration::from_millis(20),&mut same).await.is_err());
+        let other=fetch_one(&cache,&client,b,None,false,false);
+        let other=tokio::time::timeout(Duration::from_secs(3),other).await.unwrap().map_err(Failure::message).unwrap();
+        assert_eq!(other.payload,serde_json::json!([2]));
+        seen_request(&mut b_seen).await;
+        a_release.send(()).unwrap();
+        let page=first.await.map_err(Failure::message).unwrap();
+        assert_eq!(page.payload,serde_json::json!([1]));assert!(!page.cached);
+        let page=same.await.map_err(Failure::message).unwrap();
+        assert!(page.cached);assert_eq!(page.payload,serde_json::json!([1]));
+        assert_eq!(a_worker.join().unwrap(),1);assert_eq!(b_worker.join().unwrap(),1);
+    }
+    #[tokio::test]
+    async fn private_same_key_reauthorizes_and_denial_purges_cached_payload(){
+        let (url,mut seen,_release,worker)=local_response(vec![("200 OK","[1]"),("401 Unauthorized","{}")],false);
+        let cache=PageCache::default();let client=local_client();
+        let credential=Credential{provider:Provider::Github,token:"fixture-only-token".into()};
+        let first=fetch_one(&cache,&client,url.clone(),Some(&credential),false,true).await.map_err(Failure::message).unwrap();
+        assert!(!first.cached);assert_eq!(first.payload,serde_json::json!([1]));
+        let first_header=seen_request(&mut seen).await.to_ascii_lowercase();
+        assert!(first_header.contains("authorization: bearer fixture-only-token"));
+        let second=fetch_one(&cache,&client,url,Some(&credential),false,true).await;
+        assert!(matches!(second,Err(Failure::Unauthorized)));
+        let second_header=seen_request(&mut seen).await.to_ascii_lowercase();
+        assert!(second_header.contains("authorization: bearer fixture-only-token"));
+        assert!(cache.0.lock().await.pages.is_empty());
+        assert_eq!(worker.join().unwrap(),2);
+    }
+    #[tokio::test]
+    async fn cancelled_rate_waiter_never_dispatches_and_releases_admission(){
+        let (url,mut seen,_release,worker)=local_response(vec![("200 OK","[]")],false);
+        let cache=PageCache::default();let client=local_client();
+        let registry=MetadataRequests::default();
+        let key=rate_key(&url,None,false);
+        let gate=acquire_rate_budget(&key).await.unwrap();
+        let pending=registry.run(Some("cancel-fixture".into()),async{
+            fetch_one(&cache,&client,url.clone(),None,false,false).await.map_err(Failure::message)
+        });
+        tokio::pin!(pending);
+        assert!(tokio::time::timeout(Duration::from_millis(20),&mut pending).await.is_err());
+        registry.cancel("cancel-fixture").unwrap();
+        assert!(pending.await.is_err());
+        assert!(seen.try_recv().is_err());
+        drop(gate);
+        let page=registry.run(None,async{fetch_one(&cache,&client,url,None,false,false).await.map_err(Failure::message)}).await.unwrap();
+        assert_eq!(page.payload,serde_json::json!([]));
+        seen_request(&mut seen).await;assert_eq!(worker.join().unwrap(),1);
+    }
     #[test]
     fn rate_limits_and_page_headers_are_interpreted() {
         let mut headers = HeaderMap::new();
