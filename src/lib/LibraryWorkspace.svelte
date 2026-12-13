@@ -41,6 +41,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import LibraryActionsSheet from "#lib/LibraryActionsSheet.svelte";
   import TrackedClassification from "#lib/TrackedClassification.svelte";
   import {classifyTracked,lifecycleAllowed,type ClassificationPatch} from "#lib/trackedAuthority";
+  import {manualLaunchAllowed} from "#lib/lifecycleAuthority";
   import {originName,parseLocalInventory,type LocalEntry} from "#lib/localInventory";
   import {eligibleInventoryTarget,verifyObservationPreview,sameObservationReview,nativeBindingConflict} from "#lib/inventoryLink";
   import {executionBinding} from "#lib/sourceAuthorization";
@@ -2070,7 +2071,7 @@ const downloadStatusLabel = $derived(
   }
 
   function canOpenInstalled(source: TrackedSource): boolean {
-    return lifecycleAllowed(source)&&!batchBusy && !source.packageIdentity && !source.trackingOnly && !checkingInstalledIds.includes(source.id) && !installedCheckErrors.includes(source.id)
+    return manualLaunchAllowed(source)&&!batchBusy && !source.packageIdentity && !source.trackingOnly && !checkingInstalledIds.includes(source.id) && !installedCheckErrors.includes(source.id)
       && typeof installedVersions[source.id]==="string" && !!installedVersions[source.id]?.trim() && (source.portableDirectory ? Boolean(portableStates[source.id]?.executable) : Boolean(source.appIdentifier))
       && !updateAllInProgress && !anyOperationInFlight();
   }
@@ -2091,6 +2092,7 @@ const downloadStatusLabel = $derived(
         appName: appNameFor(source),
         appIdentifier: source.appIdentifier ?? null,
         launchPath: null,
+        explicitLaunch:true,
         launchArguments: source.launchArguments ?? null,
         launchEnvironment: source.launchEnvironment ?? null,
       });

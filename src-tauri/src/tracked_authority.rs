@@ -67,6 +67,28 @@ pub(crate) fn direct_identifier(root:&Value,identifier:&str)->Result<(),String>{
     if !row["id"].as_str().is_some_and(crate::external::valid_id){return Err("Invalid tracked native source ID.".into());}
     direct(row)
 }
+/// Exact, unique direct launch binding; vendor-managed apps may be opened explicitly,
+/// but this does not authorize mutation or automatic reopening after installation.
+pub(crate) fn direct_launch_binding(root:&Value,id:&str,identifier:&str,name:&str)->Result<Value,String>{
+    if root["version"]!=1||!crate::external::valid_id(id){return Err("Invalid launch catalog.".into());}
+    let rows=root["sources"].as_array().filter(|v|v.len()<=1000).ok_or("Invalid catalog.")?;
+    let mut matched=rows.iter().filter(|row|row["appIdentifier"].as_str().is_some_and(|value|if cfg!(windows){value.eq_ignore_ascii_case(identifier)}else{value==identifier}));
+    let row=matched.next().ok_or("No tracked native installation binding.")?;
+    if matched.next().is_some()||rows.iter().filter(|r|r["id"].as_str()==Some(id)).count()!=1||
+        row["id"].as_str()!=Some(id)||row["appIdentifier"].as_str()!=Some(identifier)||row["repo"].as_str().and_then(|v|v.rsplit('/').next())!=Some(name){
+        return Err("Ambiguous or changed native launch binding.".into());
+    }
+    if !valid_route_shape(row)||row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||!row["portableDirectory"].is_null()||
+        !(allowed(row)||row["updateAuthority"].as_str()==Some("vendor")){
+        return Err("The tracked source is not authorized for explicit native launch.".into());
+    }
+    Ok(row.clone())
+}
+pub(crate) fn reviewed_launch_options(row:&Value,arguments:Option<&str>,environment:Option<&str>)->Result<(),String>{
+    let exact=|value:&Value,reviewed:Option<&str>|match reviewed{Some(v)=>value.as_str()==Some(v),None=>value.is_null()};
+    if !exact(&row["launchArguments"],arguments)||!exact(&row["launchEnvironment"],environment){return Err("Saved launch options changed.".into());}
+    Ok(())
+}
 pub(crate) fn managed_binding(row:&Value,url:&str,directory:&str)->Result<(),String>{
     if row["url"].as_str()!=Some(url)||row["portableDirectory"].as_str()!=Some(directory)||directory.trim().is_empty()||!row["appIdentifier"].is_null()||!row["packageIdentity"].is_null()||!matches!(row.get("trackingOnly"),None|Some(Value::Null)|Some(Value::Bool(false))){return Err("Managed catalog binding changed.".into());}
     Ok(())
@@ -92,6 +114,26 @@ mod tests{
             let mut denied=row.clone();denied[key]=value;
             assert!(direct_identifier(&root(vec![denied]),"Example.App").is_err(),"{key}");
         }
+    }
+    #[test]fn explicit_vendor_launch_does_not_authorize_mutation(){
+        let row=json!({"id":"app","repo":"owner/Example","appIdentifier":"Example.App","updateAuthority":"vendor"});
+        let root=|rows:Vec<Value>|json!({"version":1,"sources":rows});
+        assert!(direct_launch_binding(&root(vec![row.clone()]),"app","Example.App","Example").is_ok());
+        assert!(direct(&row).is_err());
+        assert!(direct_launch_binding(&root(vec![row.clone(),row.clone()]),"app","Example.App","Example").is_err());
+        assert!(direct_launch_binding(&root(vec![row.clone()]),"app","Example.App","Wrong").is_err());
+        for (key,value) in [("trackingOnly",json!(true)),("portableDirectory",json!("C:/App")),("packageIdentity",json!({})),("updateAuthority",json!("unknown"))]{
+            let mut denied=row.clone();denied[key]=value;
+            assert!(direct_launch_binding(&root(vec![denied]),"app","Example.App","Example").is_err(),"{key}");
+        }
+    }
+    #[test]fn launch_options_must_match_saved_strings_and_types(){
+        let row=json!({"launchArguments":"--safe","launchEnvironment":"MODE=test"});
+        assert!(reviewed_launch_options(&row,Some("--safe"),Some("MODE=test")).is_ok());
+        assert!(reviewed_launch_options(&row,Some("--other"),Some("MODE=test")).is_err());
+        assert!(reviewed_launch_options(&row,Some("--safe"),None).is_err());
+        assert!(reviewed_launch_options(&json!({"launchArguments":false}),None,None).is_err());
+        assert!(reviewed_launch_options(&json!({}),None,None).is_ok());
     }
     #[test]fn native_route_rejects_tracking_only_and_conflicting_bindings(){
         let row=json!({"id":"app","packageIdentity":{"manager":"winget"}});

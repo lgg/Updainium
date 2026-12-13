@@ -277,6 +277,7 @@ pub async fn open_installed_app(
     app_name: String,
     app_identifier: Option<String>,
     launch_path: Option<String>,
+    explicit_launch:Option<bool>,
     launch_arguments: Option<String>,
     launch_environment: Option<String>,
 ) -> Result<bool, String> {
@@ -309,9 +310,15 @@ pub async fn open_installed_app(
         ) {
             return Err("Updainium is already running, so it will not relaunch itself.".into());
         }
-        let row=current_direct_source(&app,&source_id,&name,app_identifier.as_deref())?;
-        if row["launchArguments"].as_str()!=launch_arguments.as_deref()||row["launchEnvironment"].as_str()!=launch_environment.as_deref(){return Err("Saved launch options changed.".into());}
         let identifier=app_identifier.as_deref().ok_or("Native identity unavailable.")?;
+        let row=if explicit_launch==Some(true)&&launch_path.is_none(){
+            use tauri::Manager;
+            let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+            let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+            let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+            crate::tracked_authority::direct_launch_binding(&root,&source_id,identifier,&name)?
+        }else{current_direct_source(&app,&source_id,&name,Some(identifier))?};
+        crate::tracked_authority::reviewed_launch_options(&row,launch_arguments.as_deref(),launch_environment.as_deref())?;
         #[cfg(any(windows,target_os="macos"))]
         let launch_path=Some(exact_native_launch_path(identifier)?);
         #[cfg(target_os="linux")]
