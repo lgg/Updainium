@@ -196,18 +196,22 @@ fn write_export(selected:&Path,content:&str,protected:&[&Path])->Result<(),Strin
     let mut options=fs::OpenOptions::new();options.write(true).create_new(true);
     #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
     let mut file=options.open(&temporary).map_err(|e|e.to_string())?;
+    let mut published=false;
     let result=(||->Result<(),String>{
         file.write_all(content.as_bytes()).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;
         drop(file);
         if export_destination(selected,protected)?!=path||!same_destination(before.as_ref(),destination_state(&path)?.as_ref()){
             return Err("Backup destination changed during export; choose it again.".into());
         }
-        crate::external_store::replace_file(&temporary,&path).map_err(|e|e.to_string())?;
+        if before.is_none(){crate::external_store::publish_new_file(&temporary,&path)}
+        else{crate::external_store::replace_file(&temporary,&path)}
+            .map_err(|e|format!("Backup publication failed: {e}"))?;
+        published=true;
         #[cfg(unix)]
         fs::File::open(parent).and_then(|directory|directory.sync_all()).map_err(|e|format!("Backup was saved but directory durability could not be confirmed: {e}"))?;
         Ok(())
     })();
-    if result.is_err(){let _=fs::remove_file(&temporary);}
+    if result.is_err()&&!published{let _=fs::remove_file(&temporary);}
     result
 }
 
@@ -323,6 +327,16 @@ mod tests{
         }
         let duplicate=base.to_string().replace("\"repo\":\"owner/app\"","\"repo\":\"SHOULD-NOT-LEAK\",\"repo\":\"owner/app\"");
         let projected=outbound_backup(&duplicate).unwrap();assert!(!projected.contains("SHOULD-NOT-LEAK"));
+    }
+    #[test]fn new_backup_publication_never_replaces_a_late_destination(){
+        let root=fixture();
+        let temp=root.0.join("staged.json");let dest=root.0.join("chosen.json");
+        fs::write(&temp,b"new backup").unwrap();fs::write(&dest,b"appeared during export").unwrap();
+        assert!(crate::external_store::publish_new_file(&temp,&dest).is_err());
+        assert_eq!(fs::read(&temp).unwrap(),b"new backup");assert_eq!(fs::read(&dest).unwrap(),b"appeared during export");
+        fs::remove_file(&dest).unwrap();
+        crate::external_store::publish_new_file(&temp,&dest).unwrap();
+        assert!(!temp.exists());assert_eq!(fs::read(&dest).unwrap(),b"new backup");
     }
     #[test]fn atomic_backup_preserves_previous_export_and_protects_live_storage(){
         let root=fixture();

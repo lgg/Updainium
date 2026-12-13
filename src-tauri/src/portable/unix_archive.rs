@@ -214,7 +214,13 @@ fn validate_manifest(m:&Manifest,root:&Path,url:&str)->Result<(),String>{
     if m.schema!=1||m.source_url!=url||m.directory!=path_text(root)?||m.packages.len()+m.retired.len()>MAX_PACKAGES{return Err("Archive manifest ownership or schema mismatch.".into());}
     let mut seen=HashSet::new();
     if m.packages.iter().chain(&m.retired).any(|p|!validate_package(p)||!seen.insert(&p.digest))||m.current.as_ref().is_some_and(|d|!m.packages.iter().any(|p|&p.digest==d)){return Err("Invalid archive package records.".into());}
-    if let Some(p)=&m.pending{if !validate_package(&p.package)||!(1..=5).contains(&p.retention)||!(1..=128).contains(&p.budget){return Err("Invalid pending archive transaction.".into());}}
+    if let Some(p)=&m.pending{
+        if !validate_package(&p.package)||!(1..=5).contains(&p.retention)||!(1..=128).contains(&p.budget)||
+           m.packages.len()+m.retired.len()>=MAX_PACKAGES||
+           m.packages.iter().chain(&m.retired).any(|existing|existing.digest==p.package.digest){
+            return Err("Invalid or conflicting pending archive transaction.".into());
+        }
+    }
     Ok(())
 }
 fn read_manifest(root:&Path,url:&str)->Result<Manifest,String>{
@@ -666,6 +672,13 @@ fn trim(m:&mut Manifest,retention:u8,budget:u16){
 }
 fn recover(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),String>{
     let Some(p)=m.pending.clone()else{return Ok(());};
+    validate_manifest(m,root,&m.source_url)?;
+    check(deadline)?;
+    // Recovery may happen on status after a restart. The previously selected
+    // app must be closed just as it was for a normal update.
+    if let Some(current)=m.current.as_deref(){
+        if running(&package_dir(store,current))?{return Err("Close the current managed application before completing archive recovery.".into());}
+    }
     let stage=stage_dir(store,&p.package.digest);let target=package_dir(store,&p.package.digest);
     let staged=!super::relocate_unix::absent(&stage)?;let promoted=!super::relocate_unix::absent(&target)?;
     if staged==promoted{return Err("Archive transaction has missing or ambiguous trees; original selection retained.".into());}
@@ -890,6 +903,21 @@ mod tests{
         assert!(compare_import_trees(&[entry.clone()],&[entry.clone(),entry]).is_err());
     }
     fn p(c:&str,bytes:u64)->Package{Package{digest:c.repeat(64),version:c.into(),format:"zip".into(),launch:if cfg!(target_os="macos"){"App.app".into()}else{"app".into()},tree_digest:"a".repeat(64),bytes}}
+    #[test]fn pending_manifest_cannot_reuse_existing_digest_or_exceed_capacity(){
+        let root=Path::new("/home/user/app");let url="https://github.com/a/b";
+        let a=p("a",1);let b=p("b",1);
+        let mut m=Manifest{schema:1,source_url:url.into(),directory:path_text(root).unwrap().into(),current:Some(a.digest.clone()),packages:vec![a.clone()],retired:vec![],pending:Some(Pending{package:b.clone(),retention:1,budget:1})};
+        assert!(validate_manifest(&m,root,url).is_ok());
+        m.pending.as_mut().unwrap().package=a.clone();
+        assert!(validate_manifest(&m,root,url).is_err());
+        assert!(recover(root,root,&mut m,Instant::now()+Duration::from_secs(5)).is_err());
+        assert_eq!(m.current.as_ref(),Some(&a.digest));assert!(m.pending.is_some());
+        m.pending.as_mut().unwrap().package=b.clone();m.retired.push(b.clone());
+        assert!(validate_manifest(&m,root,url).is_err());
+        m.retired=(1..MAX_PACKAGES).map(|i|Package{digest:format!("{i:064x}"),..a.clone()}).collect();
+        assert!(validate_manifest(&m,root,url).is_err());
+        m.retired.pop();assert!(validate_manifest(&m,root,url).is_ok());
+    }
     #[test]fn retention_keeps_newest_rollback_even_over_budget(){let mut m=Manifest{schema:1,source_url:"https://github.com/a/b".into(),directory:"/home/user/app".into(),current:None,packages:vec![],retired:vec![],pending:None};promote(&mut m,p("a",2<<30),2,1);promote(&mut m,p("b",2<<30),2,1);promote(&mut m,p("c",2<<30),2,1);assert_eq!(m.packages.len(),2);assert_eq!(m.retired[0].digest,"a".repeat(64));}
     #[cfg(target_os="linux")]
     #[test]

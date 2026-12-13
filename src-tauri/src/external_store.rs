@@ -104,14 +104,19 @@ pub fn now_ms() -> u64 {
 
 #[cfg(windows)]
 pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    move_file_windows(from,to,true)
+}
+#[cfg(windows)]
+fn move_file_windows(from: &Path,to: &Path,replace:bool)->std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" { fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32; }
     let from: Vec<_> = from.as_os_str().encode_wide().chain(Some(0)).collect();
     let to: Vec<_> = to.as_os_str().encode_wide().chain(Some(0)).collect();
-    // MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH; same-volume atomic replacement.
+    // MOVEFILE_WRITE_THROUGH, optionally MOVEFILE_REPLACE_EXISTING.
+    let flags=0x8|if replace{0x1}else{0};
     for attempt in 0..5 {
-        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0x1 | 0x8) } != 0 { return Ok(()); }
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } != 0 { return Ok(()); }
         let err = std::io::Error::last_os_error();
         if attempt == 4 || !matches!(err.raw_os_error(), Some(5 | 32 | 33)) { return Err(err); }
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -120,6 +125,28 @@ pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 #[cfg(not(windows))]
 pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> { fs::rename(from, to) }
+
+/// Publish a newly chosen file without replacing a destination that appeared
+/// after review. Unsupported filesystems fail closed rather than using rename.
+#[cfg(windows)]
+pub(crate) fn publish_new_file(from:&Path,to:&Path)->std::io::Result<()>{
+    move_file_windows(from,to,false)
+}
+#[cfg(any(target_os="linux",target_os="macos"))]
+pub(crate) fn publish_new_file(from:&Path,to:&Path)->std::io::Result<()>{
+    use std::{ffi::CString,os::unix::ffi::OsStrExt};
+    let convert=|p:&Path|CString::new(p.as_os_str().as_bytes()).map_err(|_|std::io::Error::new(std::io::ErrorKind::InvalidInput,"Invalid publication path."));
+    let from=convert(from)?;let to=convert(to)?;
+    #[cfg(target_os="linux")]
+    let result=unsafe{libc::syscall(libc::SYS_renameat2,libc::AT_FDCWD,from.as_ptr(),libc::AT_FDCWD,to.as_ptr(),libc::RENAME_NOREPLACE)};
+    #[cfg(target_os="macos")]
+    let result=unsafe{libc::renamex_np(from.as_ptr(),to.as_ptr(),libc::RENAME_EXCL)};
+    if result==0{Ok(())}else{Err(std::io::Error::last_os_error())}
+}
+#[cfg(not(any(windows,target_os="linux",target_os="macos")))]
+pub(crate) fn publish_new_file(_: &Path,_: &Path)->std::io::Result<()>{
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"Exclusive file publication unavailable."))
+}
 
 fn read_settings_bytes(directory: &Path) -> Result<Option<Vec<u8>>, String> {
     let path=directory.join("settings.json");
