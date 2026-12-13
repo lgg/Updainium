@@ -31,6 +31,10 @@ pub(crate) fn device_config_dir()->Result<PathBuf,String>{
     if let Some(directory) = std::env::current_exe().ok().as_deref().and_then(portable_config_dir) {
         return Ok(directory);
     }
+    account_config_dir()
+}
+/// Credential vault entries are account-wide, even when the executable is portable.
+pub(crate) fn account_config_dir()->Result<PathBuf,String>{
     #[cfg(target_os = "windows")]
     let base = std::env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(target_os = "macos")]

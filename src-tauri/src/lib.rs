@@ -36,6 +36,7 @@ mod version_semantics;
 mod release_native;
 pub mod package_managers;
 mod github;
+mod credential_revocation;
 mod gist_git;
 mod process;
 mod portable;

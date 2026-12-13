@@ -142,6 +142,7 @@ struct SystemCredentials;
 
 impl CredentialStore for SystemCredentials {
     fn load(&self) -> Result<Option<SavedAccount>, String> {
+        if crate::credential_revocation::blocked("github-gist")?{return Ok(None);}
         match credential_entry()?.get_password() {
             Ok(saved) => serde_json::from_str(&saved).map(Some)
                 .map_err(|_| "Saved GitHub credentials are invalid. Disconnect and sign in again.".into()),
@@ -153,9 +154,13 @@ impl CredentialStore for SystemCredentials {
         let saved = serde_json::to_string(account)
             .map_err(|_| "Could not prepare GitHub credentials for storage.")?;
         credential_entry()?.set_password(&saved)
-            .map_err(|_| "Could not save GitHub credentials. Unlock your system credential store and try again.".into())
+            .map_err(|_| "Could not save GitHub credentials. Unlock your system credential store and try again.".to_owned())?;
+        crate::credential_revocation::authorize("github-gist")
     }
     fn delete(&self) -> Result<(), String> {
+        // Keep the marker even after successful deletion; only an explicit
+        // verified sign-in may make a newly saved credential eligible.
+        crate::credential_revocation::revoke("github-gist")?;
         match credential_entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(_) => Err("The in-memory session was cleared, but saved credentials could not be removed. Unlock the credential store and disconnect again.".into()),
@@ -556,6 +561,7 @@ struct SystemTokenStore;
 
 impl TokenStore for SystemTokenStore {
     fn read(&self) -> Result<Option<String>, String> {
+        if crate::credential_revocation::blocked("github-api")?{return Ok(None);}
         match api_token_entry()?.get_password() {
             Ok(saved) if saved.is_empty() => Ok(None),
             Ok(saved) => Ok(Some(saved)),
@@ -565,9 +571,11 @@ impl TokenStore for SystemTokenStore {
     }
     fn write(&self, token: &str) -> Result<(), String> {
         api_token_entry()?.set_password(token)
-            .map_err(|_| "Could not save your GitHub token. Unlock your system credential store and try again.".into())
+            .map_err(|_| "Could not save your GitHub token. Unlock your system credential store and try again.".to_owned())?;
+        crate::credential_revocation::authorize("github-api")
     }
     fn delete(&self) -> Result<(), String> {
+        crate::credential_revocation::revoke("github-api")?;
         match api_token_entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(_) => Err("Your GitHub token was removed from memory, but could not be deleted from the credential store. Unlock it and try again.".into()),

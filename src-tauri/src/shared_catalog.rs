@@ -143,7 +143,10 @@ fn credential_mode(value:Option<&str>)->Result<&str,String>{
 async fn catalog_token(tokens:&crate::github::ApiTokenState,location:&Location,mode:&str)->Result<String,String>{
     if mode=="global"{return crate::github::api_token(tokens.clone()).await?.ok_or("Configure an authorized GitHub API token in Settings.".into());}
     let key=credential_location(location)?;
-    tauri::async_runtime::spawn_blocking(move||credential_entry(&key)?.get_password().map_err(|_|"Catalog credential unavailable; reauthorize the subscription.".to_owned())).await.map_err(|_|"Catalog credential vault unavailable.".to_owned())?
+    tauri::async_runtime::spawn_blocking(move||{
+        if crate::credential_revocation::blocked(&format!("catalog:{key}"))?{return Err("Catalog credential revoked; reauthorize the subscription.".into());}
+        credential_entry(&key)?.get_password().map_err(|_|"Catalog credential unavailable; reauthorize the subscription.".to_owned())
+    }).await.map_err(|_|"Catalog credential vault unavailable.".to_owned())?
 }
 fn github_client()->Result<Client,String>{
     Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(20)).build().map_err(|_|"GitHub catalog HTTP client unavailable.".into())
@@ -178,7 +181,8 @@ pub async fn save_catalog_credential(app:tauri::AppHandle,state:tauri::State<'_,
     cache.entries.retain(|entry|entry.location!=key);cache.pending=None;
     tauri::async_runtime::spawn_blocking(move||{
         let _admission=admission;let _cache=cache;
-        credential_entry(&entry_key)?.set_password(&token).map_err(|_|"Could not save catalog credential.".to_owned())
+        credential_entry(&entry_key)?.set_password(&token).map_err(|_|"Could not save catalog credential.".to_owned())?;
+        crate::credential_revocation::authorize(&format!("catalog:{entry_key}"))
     }).await.map_err(|_|"Catalog credential vault unavailable.".to_owned())?
 }
 #[tauri::command]
@@ -189,7 +193,7 @@ pub async fn clear_catalog_credential(app:tauri::AppHandle,state:tauri::State<'_
     cache.entries.retain(|entry|entry.location!=key);cache.pending=None;
     private_cache::remove(&app.path().app_config_dir().map_err(|_|"Catalog cache directory unavailable.")?,&key)?;
     if delete_dedicated==Some(false){return Ok(());}
-    tauri::async_runtime::spawn_blocking(move||{let _admission=admission;let _cache=cache;match credential_entry(&key)?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(_)=>Err("Could not remove catalog credential; unlock the credential vault and retry.".into())}}).await.map_err(|_|"Catalog credential vault unavailable.".to_owned())?
+    tauri::async_runtime::spawn_blocking(move||{let _admission=admission;let _cache=cache;crate::credential_revocation::revoke(&format!("catalog:{key}"))?;match credential_entry(&key)?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(_)=>Err("Could not remove catalog credential; unlock the credential vault and retry.".into())}}).await.map_err(|_|"Catalog credential vault unavailable.".to_owned())?
 }
 async fn fetch_inner(config:&std::path::Path,state:&CatalogFetch,tokens:&crate::github::ApiTokenState,location:Location,expected_scope:Option<String>,mode:&str,allow_offline:bool,request_id:&str)->Result<CatalogResponse,String>{
     let mut cache=state.0.try_lock().map_err(|_|"Another catalog refresh is active.")?;
