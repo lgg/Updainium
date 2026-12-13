@@ -110,7 +110,7 @@ assert.equal(files.get("SHA256SUMS").bytes.toString("utf8").trim(), `${files.get
 const plan=JSON.parse(process.env.CI_PLAN??"null");
 assert.ok(plan&&publicationReady(plan),"Missing compatible verified build evidence");
 const entries=localEntries();
-for(const stage of ["app","native","build","package",...suites]){
+for(const stage of ["app","native","build","package","contracts",...suites]){
  assert.equal(plan.keys[stage],fingerprint(entries,stage),"Publication inputs changed: "+stage);
 }
 for(const [name,expected] of [[zip,process.env.VERIFIED_ZIP_SHA256],["SHA256SUMS",process.env.VERIFIED_CHECKSUMS_SHA256]]){

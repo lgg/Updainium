@@ -20,7 +20,13 @@ test("commit, branch and inert authorization metadata are not computation inputs
 test("CI-only test fix never rebuilds or repeats application or Rust tests",()=>{
  const p=makePlan(change(entries,"tests/releaseWorkflow.test.mjs"),history);
  assert.equal(p.contracts,null);assert.equal(p.app,123);assert.equal(p.native,123);
- assert.equal(p.package.id,12);assert.ok(publicationReady(p));
+ assert.equal(p.package.id,12);assert.deepEqual(p.suites,suites);assert.ok(!publicationReady(p));
+ const current=change(entries,"tests/releaseWorkflow.test.mjs");
+ const verified=makePlan(current,[{...history[0],entries:current}]);
+ assert.equal(verified.contracts,123);assert.equal(verified.package.id,12);assert.ok(publicationReady(verified));
+ const failed=jobs.map(j=>j.name==="Frontend typecheck and tests"?{...j,conclusion:"failure",steps:[step("Typecheck frontend"),step("Run application JavaScript tests"),{name:"Run release contract tests",conclusion:"failure"}]}:j);
+ const rejected=makePlan(current,[{...history[0],entries:current,jobs:failed},...history]);
+ assert.equal(rejected.contracts,null);assert.equal(rejected.app,123);assert.equal(rejected.native,123);assert.equal(rejected.package.id,12);assert.ok(!publicationReady(rejected));
 });
 test("real source/dependency change invalidates affected proof",()=>{
  for(const path of ["src/lib/app.ts","src-tauri/src/lib.rs","package-lock.json","src-tauri/Cargo.lock"]){

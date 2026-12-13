@@ -142,7 +142,7 @@ export function makePlan(current,history,currentSource,legacyReferenceSource){
  return result;
 }
 export function publicationReady(plan){
- return !!(plan.app&&plan.native&&plan.package&&suites.every(s=>plan.suites.includes(s)));
+ return !!(plan.app&&plan.native&&plan.contracts&&plan.package&&suites.every(s=>plan.suites.includes(s)));
 }
 async function request(path){
  const token=process.env.GH_TOKEN;assert.ok(token,"Missing Actions read token");
