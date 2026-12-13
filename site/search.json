@@ -7,7 +7,7 @@
   {
     "title": "User guide — Install and update",
     "path": "guide/#install",
-    "text": "Install and update Download the Windows x64 portable ZIP from the verified release, compare its SHA-256 with SHA256SUMS, and extract to an app-specific directory. Keep updainium.portable next to the GUI and CLI. Windows binaries are not Authenticode-signed. Do not mix upstream and fork files. Get-FileHash .\\Updainium_*_x64_portable.zip -Algorithm SHA256 Use Track this portable Updainium to review a newer stable release. Fully quit the app before a manual replacement and keep app-data. The current public release is Windows only."
+    "text": "Install and update Download the Windows x64 portable ZIP from the verified release, compare its SHA-256 with SHA256SUMS, and extract to an app-specific directory. Keep updainium.portable next to the GUI and CLI. Windows binaries are not Authenticode-signed. Do not mix upstream and fork files. Get-FileHash .\\Updainium_x64_portable.zip -Algorithm SHA256 Use Track this portable Updainium to review a newer stable release. Fully quit the app before a manual replacement and keep app-data. The current public release is Windows only."
   },
   {
     "title": "User guide — Add your first app",
@@ -67,7 +67,7 @@
   {
     "title": "Developer documentation — Build and verify",
     "path": "developers/#build",
-    "text": "Build and verify Use a supported existing Node.js/Rust toolchain and platform-native Tauri prerequisites. On the approved Windows runner, no system toolchain installation is permitted. npm ci npm run check npm test cargo test --locked --manifest-path src-tauri/Cargo.toml Static website: run node scripts/build-site.mjs to produce validated local output. See the website authoring guide . Release gates and runner policy: RELEASE.md . No hosted compute for this fork."
+    "text": "Build and verify Use a supported existing Node.js/Rust toolchain and platform-native Tauri prerequisites. On the approved Windows runner, no system toolchain installation is permitted. npm ci npm run check npm test cargo test --locked --manifest-path src-tauri/Cargo.toml Static website: run node scripts/build-site.mjs to produce validated local output. See the website authoring guide . Release gates and runner policy: RELEASE.md . The approved application producer uses GitHub-hosted windows-2022. Publication reuses verified artifacts; Pages is a separate static deployment."
   },
   {
     "title": "Developer documentation — Providers and managers",
