@@ -470,3 +470,8 @@ Source range `d9014aa..92db650` adds interrupted archive stage retirement recove
 ## Follow-up audit evidence — native recovery and expanded exact-blob tests
 
 At `2090f5e`, pending archive collision/capacity and running-app recovery checks (9-04), exclusive new backup publication (14-05), and bounded, stable Linux desktop observation reads (18-89) are implemented with new native fixtures. All 59 exact-blob local tests passed: Startup 20, Gist 36, backup review 3. Strict standalone TS passed. In particular the entire current startupContract/startupView/startup-runtime and gistSyncCycle/manualGistConfirmation/gistSyncJournal/gistSyncBoundaries suites ran successfully. Remaining acceptance still includes full backup/Gist canonical hash, native archive/inventory/startup fixtures, integrated Windows/UI and website/release gates. No CI, merge or release; no classification promotion (94/115).
+
+
+## Follow-up audit evidence — portable backup and Gist identity admission
+
+Source range `c2e7b1a..88c04d2` tightens portable repository identity validation and merge provenance retention (14-05), shared Gist reference selection and canonical generated label equality (15-05), and native outbound classification/pattern/reference validation. Six exact-blob local regression tests and standalone strict TypeScript passed; full Backup and Gist canonical-hash tests remain unexecuted because the checkout and required dependencies are unavailable. BrowserOS tunnel disconnected, native fixtures unexecuted. No new acceptance classification, CI, merge or release. Counts remain 94/115, eight evidence/implementation and 13 owner-dependent rows.
