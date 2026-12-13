@@ -173,7 +173,9 @@ function Flush-File([string]$path) {
 # Elevated Windows tokens may otherwise default new files to the Administrators group.
 function Set-StagedCurrentOwner([string]$path,[bool]$directory) {
     if($path -ine $stage -and !$path.StartsWith($stage+'\',[StringComparison]::OrdinalIgnoreCase)){Fail 'Owner adjustment is restricted to transaction staging.'}
-    Check-Ancestors $path
+    Check-Ancestors ([IO.Path]::GetDirectoryName($path))
+    $item=Check-Item $path
+    if(!$item -or [bool]$item.PSIsContainer -ne $directory){Fail 'Staged ownership target changed.'}
     $null=[UpdainiumNativeMetadata]::Verify($path,$directory)
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
     $before=Get-Acl -LiteralPath $path
