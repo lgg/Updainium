@@ -135,3 +135,28 @@ The preceding source checkpoint reports are historical and do not establish acce
 - A74 lifecycle: window-close/tray/runtime exit share transfer, native manager, startup and settings interlocks; localized blocker notice. Full shutdown admission and frontend save drain still open.
 
 This is a targeted implementation/recheck, not the whole-project final acceptance. The 109 finding dispositions remain partial and the inherited roadmap classification remains 94/115 source/decision. Local GitHub DNS and unavailable Rust toolchain prevent a full local run; no intermediate remote CI dispatched.
+
+
+## Windows audit gate — verified 2026-12-13
+
+[Run 49057829073](https://github.com/lgg/Updainium/actions/runs/49057829073), request HEAD `84c64421c3db55d84443cdef293061059feb55fa`, exact source candidate `07fe9b21db6ec9dda478c84bf690d1c6144fecc1`. All nine jobs completed successfully on the authorized GitHub-hosted Windows 2022 workflow. This supersedes historical statements that the consolidated Windows build/tests were unexecuted; it does not supersede unrelated outstanding acceptance criteria.
+
+- Frontend typecheck and JavaScript: 787/787 passed, 0 failed, 0 skipped. Reported aggregate instrumented coverage: lines 93.19%, branches 87.92%, functions 91.38%. [Coverage artifact](https://github.com/lgg/Updainium/actions/runs/49057829073/artifacts/16652741073).
+- Native Rust: 361/361 passed, 0 failed/ignored. [Native coverage artifact](https://github.com/lgg/Updainium/actions/runs/49057829073/artifacts/16652124655).
+- Windows x64 compiled once, then packaged without recompilation. [Verified portable ZIP artifact](https://github.com/lgg/Updainium/actions/runs/49057829073/artifacts/16652628768); inner ZIP SHA-256 `78d875e22fc05b1885d3eb585b77ae2df88709b91d3204596f1e65cf97cc8627`. Outer Actions artifact digest is distinct.
+- All exact-ZIP integration suites passed: [CLI](https://github.com/lgg/Updainium/actions/runs/49057829073/job/150905983090), [Ghost](https://github.com/lgg/Updainium/actions/runs/49057829073/job/150905983046), [Portable](https://github.com/lgg/Updainium/actions/runs/49057829073/job/150905983083), [Reclaim](https://github.com/lgg/Updainium/actions/runs/49057829073/job/150905983033). Ghost v4.6.6 actual archive verified/extracted (210 files); no downloaded executable launched.
+- Earlier failures were resolved with current-user ownership in newly created private staging and relocation trees, correct CLI exit-status assertions, and test fixtures that retain original NTFS descriptors rather than rewriting inherited ACLs. Final Portable includes same-volume legacy-promotion fixture and explicit unchanged-package ACL assertions. No relaxation of explicit/shared/protected ACL rejection or exact metadata checks.
+
+### Reconciliation of remaining roadmap criteria (Windows automated evidence versus acceptance)
+
+| Criterion | New verified evidence | Remaining boundary |
+|---|---|---|
+| 9-04 | Native archive tests, actual pinned Ghost ZIP, complete Windows portable and reclaim integration passed | Windows automated gate satisfied; other platform archive methods not established by this run |
+| 14-05 | Full configured JS and Windows native backup regression suites executed | Manual installed-application backup/restore and other platform behavior not established |
+| 15-05 | Full configured JS Gist and Windows native suites executed, including canonical/selection and sync policy evidence | Live authenticated GitHub/device integration not established |
+| 18-89 / 18-96 | Full Windows native and JS inventory/startup test suites executed | Real installed GUI, manager/service/device acceptance remains separate |
+| 18-68 | Site-related tests included in green JS run | Live published Pages, exact public download and browser behavior not established |
+| 10-05 | Full JS suite including release links passed | Actual mounted Windows WebView keyboard/theme/accessibility acceptance not established |
+| 18-110 / A15 / A38 | Exact candidate Windows compile, both coverage reports and all four ZIP integrations successful | Full per-finding semantic acceptance, process-level self-update and GUI/performance evidence not inferred from test totals |
+
+Windows automated CI gate: **passed**. Overall audit and inherited roadmap: **not fully accepted**. Historical 109 findings and 115-row classifications cannot all be closed from a green CI alone; no unsupported promotion of counts. The 13 owner-dependent native rows and unmet manual/live criteria remain open. No new build, retry, merge, or release was initiated by this evidence-only checkpoint. The tested source SHA remains the candidate named above, not this subsequent documentation commit.
