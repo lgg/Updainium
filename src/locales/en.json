@@ -643,6 +643,9 @@
     "syncStatus": "Sync status"
   },
   "keymapReview": {
+    "unreadable": "Keyboard shortcuts are disabled because keymap.json could not be read or validated. Review the file and restart Updainium; the original file was not replaced.",
+    "rejected": "{count} invalid shortcut entries were rejected. Explicit invalid overrides are disabled until corrected.",
+    "invalid": "Disabled — invalid shortcut",
     "title": "Keyboard shortcuts",
     "hint": "These are the effective bindings for this device. Conflicting bindings are disabled, regardless of plugin registration order. Edit keymap.json to resolve conflicts or set a command to an empty string to unbind it, then restart Updainium.",
     "conflicts": "{count} conflicting command bindings require review.",

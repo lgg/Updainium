@@ -47,10 +47,20 @@ pub(crate) fn css_valid(css:&str)->bool{
 fn key_valid(command:&str,binding:&str)->bool{
     if command.is_empty()||command.len()>128||!command.as_bytes()[0].is_ascii_alphanumeric()||!command.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))||matches!(command,"__proto__"|"constructor"|"prototype"){return false;}
     if binding.is_empty(){return true;}
-    let parts:Vec<_>=binding.split('+').collect();
-    if parts.is_empty()||parts.len()>5{return false;}
-    let last=parts[parts.len()-1];
-    !last.is_empty()&&last.len()<=32&&last.bytes().all(|b|b.is_ascii_alphanumeric()||b"_.,;:'[]/=\x60-".contains(&b))&&parts[..parts.len()-1].iter().all(|part|matches!(part.to_ascii_lowercase().as_str(),"mod"|"meta"|"cmd"|"command"|"ctrl"|"alt"|"shift"))
+    if binding.encode_utf16().count()>128||binding.chars().any(|c|c.is_control()){return false;}
+    let parts:Vec<_>=binding.split('+').map(str::trim).collect();
+    if parts.is_empty()||parts.len()>5||parts.iter().any(|part|part.is_empty()){return false;}
+    let last=parts[parts.len()-1].to_lowercase();
+    let function_key=last.strip_prefix('f').and_then(|v|v.parse::<u8>().ok()).is_some_and(|v|(1..=24).contains(&v)&&last==format!("f{v}"));
+    let named=matches!(last.as_str(),"space"|"plus"|"enter"|"tab"|"escape"|"backspace"|"delete"|"insert"|"home"|"end"|"pageup"|"pagedown"|"arrowup"|"arrowdown"|"arrowleft"|"arrowright"|"pause"|"printscreen"|"contextmenu"|"capslock"|"numlock"|"scrolllock"|"clear"|"help"|"select"|"execute"|"cancel"|"find"|"undo"|"redo"|"copy"|"cut"|"paste"|"audiovolumemute"|"audiovolumedown"|"audiovolumeup"|"mediaplaypause"|"mediaplay"|"mediapause"|"mediastop"|"mediatracknext"|"mediatrackprevious"|"browserback"|"browserforward"|"browserrefresh"|"browserstop"|"browsersearch"|"browserfavorites"|"browserhome");
+    let single=last.chars().count()==1&&last.chars().all(|c|!c.is_whitespace()&&!c.is_control()&&c!='+'&&!matches!(c,'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}'));
+    if !named&&!function_key&&!single{return false;}
+    let mut modifiers=BTreeSet::new();
+    parts[..parts.len()-1].iter().all(|part|{
+        let lower=part.to_ascii_lowercase();
+        let normalized=if matches!(lower.as_str(),"cmd"|"command"){"meta"}else{lower.as_str()};
+        matches!(normalized,"mod"|"meta"|"ctrl"|"alt"|"shift")&&modifiers.insert(normalized.to_owned())
+    })
 }
 impl Appearance{
     pub(crate) fn validate(&self)->Result<(),String>{

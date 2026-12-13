@@ -1,14 +1,15 @@
 <script lang="ts">
   import {onMount} from "svelte";
-  import {getActiveKeymap,onKeymapChanged} from "./keymap";
+  import {getActiveKeymap,onKeymapChanged,getKeymapStatus} from "./keymap";
   import {executeCommand,listCommands,onCommandsChanged} from "./commands";
   import {reviewShortcutBindings} from "./shortcutModel";
   import {showSnackbar} from "./snackbar.svelte";
   import {t} from "./i18n";
   let revision=$state(0);
+  let status=$derived.by(()=>{revision;return getKeymapStatus();});
   let rows=$derived.by(()=>{
     revision;
-    return reviewShortcutBindings(getActiveKeymap(),new Set(listCommands().map(command=>command.id)));
+    return reviewShortcutBindings(getActiveKeymap(),new Set(listCommands().map(command=>command.id)),new Set(status.rejected));
   });
   let conflicts=$derived(rows.filter(row=>row.state==="conflict").length);
   let opening=$state(false);
@@ -28,12 +29,14 @@
 
 <div class="keymap-review native-controls">
   <p>{t("keymapReview.hint")}</p>
+  {#if status.state==="unavailable"}<p role="alert" class="conflict">{t("keymapReview.unreadable")}</p>
+  {:else if status.state==="degraded"}<p role="status" class="conflict">{t("keymapReview.rejected",{count:status.rejected.length})}</p>{/if}
   {#if conflicts}<p role="status" class="conflict">{t("keymapReview.conflicts",{count:conflicts})}</p>{/if}
   {#if rows.length}
     <ul class="bindings" aria-label={t("keymapReview.title")}>
       {#each rows as row (row.id)}
         <li><div class="binding"><span>{row.id}</span>{#if row.binding}<kbd>{row.binding}</kbd>{/if}</div>
-          <span class:conflict={row.state==="conflict"}>{t("keymapReview."+row.state)}</span>
+          <span class:conflict={row.state==="conflict"||row.state==="invalid"}>{t("keymapReview."+row.state)}</span>
         </li>
       {/each}
     </ul>
