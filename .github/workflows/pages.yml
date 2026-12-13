@@ -1,0 +1,140 @@
+name: Publish master website
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/pages.yml'
+      - 'site/**'
+      - 'scripts/build-site.mjs'
+      - 'scripts/site-source.mjs'
+      - 'docs/**'
+      - 'static/**'
+      - 'examples/theme/**'
+      - 'package.json'
+  workflow_run:
+    workflows: ['Publish existing verified Windows portable']
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: updainium-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ github.repository == 'lgg/Updainium' && github.ref == 'refs/heads/master' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      deploy: ${{ steps.settings.outputs.deploy }}
+      doc_ref: ${{ steps.site.outputs.doc_ref }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: master
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Require a published version before site deployment
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api repos/lgg/Updainium/releases/latest --jq .tag_name)
+          version=$(node -p "require('./package.json').version")
+          if [[ "$tag" != "v$version" ]]; then
+            echo "Version $version is not published yet; keeping the live site."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build and verify allowlisted static master source
+        id: site
+        if: steps.version.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module -e 'import {buildSite,publishedIdentity} from "./scripts/build-site.mjs"; import {appendFile} from "node:fs/promises"; const identity=await publishedIdentity(undefined,{master:true}); const result=await buildSite(undefined,identity); console.log(result); await appendFile(process.env.GITHUB_OUTPUT,"path="+result.out+"\ndoc_ref="+identity.docRef+"\n");'
+      - name: Check Pages publishing source without changing settings
+        id: settings
+        if: steps.version.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mode=$(gh api repos/lgg/Updainium/pages --jq .build_type)
+          if [[ "$mode" == "workflow" ]]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Select GitHub Actions under Settings > Pages > Source. Existing Pages branch is preserved."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b
+        if: steps.settings.outputs.deploy == 'true'
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
+        if: steps.settings.outputs.deploy == 'true'
+        with:
+          path: ${{ steps.site.outputs.path }}
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
+
+  retire:
+    if: ${{ github.repository == 'lgg/Updainium' && github.ref == 'refs/heads/master' && ((github.event_name == 'push' && github.event.before == '4567f6b71061f0aee6ac2a880915dd81b11a4ccf') || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && startsWith(github.event.workflow_run.head_branch, 'release/v'))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: master
+          persist-credentials: false
+      - name: Retire only exact merged refs without open PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/retire-merged.mjs merged
+
+  retire_pages:
+    needs: [build, deploy]
+    if: ${{ github.repository == 'lgg/Updainium' && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+      pages: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: master
+          persist-credentials: false
+      - name: Retire archived Pages branch only after verified live master deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED_DOC_REF: ${{ needs.build.outputs.doc_ref }}
+        run: node .github/scripts/retire-merged.mjs pages

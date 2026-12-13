@@ -99,5 +99,40 @@ test("exact Windows portable package remains the sole deliverable and CLI runs o
  assert.equal((audit.match(/tests\/external-cli-windows\.ps1 -CliPath/g)||[]).length,1);
 });
 test("no retired or parallel application workflows remain in the active directory",()=>{
- assert.deepEqual(readdirSync(new URL("../.github/workflows/",import.meta.url)).sort(),["audit-candidate.yml","release-candidate.yml"]);
+ assert.deepEqual(readdirSync(new URL("../.github/workflows/",import.meta.url)).sort(),["audit-candidate.yml","pages.yml","release-candidate.yml"]);
+});
+
+test("Pages builds only trusted master static output; it never duplicates application CI",()=>{
+ const pages=read(".github/workflows/pages.yml");
+ assert.match(pages,/branches: \[master\]/);
+ assert.match(pages,/workflow_run:\n    workflows: \['Publish existing verified Windows portable'\]/);
+ assert.match(pages,/github\.event\.workflow_run\.head_repository\.full_name == github\.repository/);
+ assert.match(pages,/publishedIdentity\(undefined,\{master:true\}\)/);
+ assert.match(pages,/mode.*gh api repos\/lgg\/Updainium\/pages --jq \.build_type/);
+ assert.match(pages,/deploy:\n    needs: build/);
+ assert.match(pages,/retire_pages:\n    needs: \[build, deploy\]/);
+ assert.doesNotMatch(pages,/cargo test|npm (?:ci|test)|package-windows-portable|tauri build|enablement: true/);
+ for(const line of pages.split("\n").filter(l=>l.includes("uses:")))assert.match(line,/@[a-f0-9]{40}$/);
+});
+test("branch retirement rejects moved, unmerged, or PR-owned refs",async()=>{
+ const {retireRef}=await import("../.github/scripts/retire-merged.mjs");
+ const branch="release/v2.0.2",expected="a".repeat(40),master="b".repeat(40);
+ const run=async({first=expected,last=expected,ahead=0,pr=[]}={})=>{
+  let reads=0,deletes=0;
+  const api=async(path,options={})=>{
+   if(options.method==="DELETE"){deletes++;return null;}
+   if(path.includes("/git/ref/heads/")){const value=reads++?last:first;return value===null?null:{object:{sha:value}};}
+   if(path.includes("/compare/"))return {ahead_by:ahead,base_commit:{sha:master},merge_base_commit:{sha:ahead?"c".repeat(40):expected}};
+   if(path.includes("/pulls?"))return pr;
+   throw Error("unexpected API "+path);
+  };
+  return {result:await retireRef(api,branch,expected,master),deletes};
+ };
+ assert.deepEqual(await run(),{result:"deleted",deletes:1});
+ assert.deepEqual(await run({first:null}),{result:"absent",deletes:0});
+ assert.deepEqual(await run({first:master}),{result:"moved",deletes:0});
+ assert.deepEqual(await run({last:master}),{result:"moved",deletes:0});
+ assert.deepEqual(await run({ahead:1}),{result:"not-ancestor",deletes:0});
+ assert.deepEqual(await run({pr:[{}]}),{result:"open-pr",deletes:0});
+ await assert.rejects(retireRef(async()=>null,"master",expected,master));
 });

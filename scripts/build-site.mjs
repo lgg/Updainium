@@ -52,12 +52,12 @@ export function markdownAnchors(markdown){
  }
  return anchors;
 }
-async function checkRepositoryDoc(source,raw){
- const match=raw.match(/^https:\/\/github\.com\/lgg\/Updainium\/(blob|tree)\/(?:master|v2\.0\.2)\/([^?#]+)(?:#([^?]+))?$/);
- if(!match)return;
- const relative=decodeURIComponent(match[2]);
+async function checkRepositoryDoc(source,raw,docRef){
+ const match=raw.match(/^https:\/\/github\.com\/lgg\/Updainium\/(blob|tree)\/([^/]+)\/([^?#]+)(?:#([^?]+))?$/);
+ if(!match||!["master",documentationTag,docRef].includes(match[2]))return;
+ const relative=decodeURIComponent(match[3]);
  const path=await checkedSiteSource(source,relative,match[1]==="tree"?"directory":"file");
- if(match[3]&&match[1]==="blob"&&path.endsWith(".md")&&!markdownAnchors((await readSiteSource(source,relative,2*1024*1024)).toString("utf8")).has(decodeURIComponent(match[3])))throw Error("Missing repository documentation anchor: "+raw);
+ if(match[4]&&match[1]==="blob"&&path.endsWith(".md")&&!markdownAnchors((await readSiteSource(source,relative,2*1024*1024)).toString("utf8")).has(decodeURIComponent(match[4])))throw Error("Missing repository documentation anchor: "+raw);
 }
 async function checkLink(out,from,raw){
  if(/^https:\/\//.test(raw)){
@@ -92,10 +92,11 @@ const publicationEdits=[
   "Updainium v2.0.2 supports reviewed JSON collections."
  ]
 ];
-export function renderPublishedPage(html,tag){
+export function renderPublishedPage(html,tag,docRef=tag){
  if(tag!==documentationTag)throw Error("Documentation must be reviewed for the requested release.");
+ if(docRef!==tag&&!/^[a-f0-9]{40}$/.test(docRef))throw Error("Documentation ref must be the release tag or exact master commit.");
  for(const [before,after] of publicationEdits)html=html.replaceAll(before,after);
- html=html.replaceAll("/blob/master/","/blob/"+tag+"/").replaceAll("/tree/master/","/tree/"+tag+"/");
+ html=html.replaceAll("/blob/master/","/blob/"+docRef+"/").replaceAll("/tree/master/","/tree/"+docRef+"/");
  if(/\bcandidate\b|\bv2\.0\.[01]\b|not yet released|\/(?:blob|tree)\/(?:master|develop\/v1\.8\.0-core-management)\//i.test(html))throw Error("Unreviewed candidate wording or development link in published page.");
  return html;
 }
@@ -104,27 +105,41 @@ export function checkPublishedRelease(version,release,head,tagCommit){
  if(!/^[a-f0-9]{40}$/.test(head)||head!==tagCommit)throw Error("Checkout does not match the released tag commit.");
  return documentationTag;
 }
-async function publishedTag(source){
+export function checkPublishedMaster(version,release,head,tagCommit,ancestor){
+ if(!/^[a-f0-9]{40}$/.test(head)||ancestor!==true)throw Error("Published release must be an ancestor of the current master checkout.");
+ checkPublishedRelease(version,release,tagCommit,tagCommit);
+ return {releaseTag:documentationTag,docRef:head};
+}
+export async function publishedIdentity(source=root,{master=false}={}){
+
  const git=(...args)=>execFileSync("git",args,{cwd:source,encoding:"utf8"}).trim();
- if(git("status","--porcelain","--untracked-files=all"))throw Error("Published site requires a clean release checkout.");
+ if(git("status","--porcelain","--untracked-files=all"))throw Error("Published site requires a clean checkout.");
  const head=git("rev-parse","HEAD");
  const version=JSON.parse(await readFile(join(source,"package.json"),"utf8")).version;
  if("v"+version!==documentationTag)throw Error("Wrong documentation version.");
  const get=async path=>{
-  const response=await fetch("https://api.github.com/repos/lgg/Updainium/"+path,{headers:{Accept:"application/vnd.github+json"},redirect:"error",signal:AbortSignal.timeout(15000)});
+  const headers={Accept:"application/vnd.github+json"};
+  if(process.env.GH_TOKEN)headers.Authorization="Bearer "+process.env.GH_TOKEN;
+  const response=await fetch("https://api.github.com/repos/lgg/Updainium/"+path,{headers,redirect:"error",signal:AbortSignal.timeout(15000)});
   if(!response.ok)throw Error("Release verification failed: "+response.status);
   return response.json();
  };
- const release=await get("releases/tags/"+documentationTag);
+ const release=await get(master?"releases/latest":"releases/tags/"+documentationTag);
  let target=(await get("git/ref/tags/"+documentationTag)).object;
  for(let depth=0;target?.type==="tag"&&depth<4;depth++){
   if(!/^[a-f0-9]{40}$/.test(target.sha))throw Error("Invalid annotated tag.");
   target=(await get("git/tags/"+target.sha)).object;
  }
  if(target?.type!=="commit")throw Error("Release tag does not resolve to a commit.");
- return checkPublishedRelease(version,release,head,target.sha);
+ if(master){
+  if(git("symbolic-ref","--short","HEAD")!=="master"||git("rev-parse","refs/remotes/origin/master")!==head)throw Error("Pages publication requires the current origin/master checkout.");
+  let ancestor=false;
+  try{git("merge-base","--is-ancestor",target.sha,head);ancestor=true;}catch{}
+  return checkPublishedMaster(version,release,head,target.sha,ancestor);
+ }
+ return {releaseTag:checkPublishedRelease(version,release,head,target.sha),docRef:documentationTag};
 }
-export async function buildSite(source=root,{releaseTag=null}={}){
+export async function buildSite(source=root,{releaseTag=null,docRef=releaseTag}={}){
  source=resolve(source);
  const out=await mkdtemp(join(tmpdir(),"updainium-site-"));
  try{
@@ -145,12 +160,12 @@ export async function buildSite(source=root,{releaseTag=null}={}){
   for(const path of pages){
    const from=join(out,path);let html=await readFile(from,"utf8");
    html=renderSharedChrome(html,path);
-   if(releaseTag)html=renderPublishedPage(html,releaseTag);
+   if(releaseTag)html=renderPublishedPage(html,releaseTag,docRef);
    await writeFile(from,html);
    htmlPages[path]=html;
    const ids=[...html.matchAll(/\bid=["']([^"']+)["']/g)].map(m=>m[1]);
    if(new Set(ids).size!==ids.length)throw Error("Duplicate ID: "+path);
-   for(const m of html.matchAll(/\b(?:href|src|data-light|data-dark)=["']([^"']+)["']/g)){await checkLink(out,from,m[1]);await checkRepositoryDoc(source,m[1]);links++;}
+   for(const m of html.matchAll(/\b(?:href|src|data-light|data-dark)=["']([^"']+)["']/g)){await checkLink(out,from,m[1]);await checkRepositoryDoc(source,m[1],docRef);links++;}
   }
   const index=parseSearchRows(makeIndex(htmlPages));
   for(const row of index)await checkLink(out,join(out,"index.html"),row.path);
@@ -162,6 +177,7 @@ export async function buildSite(source=root,{releaseTag=null}={}){
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const args=process.argv.slice(2);
  if(args.length===0)console.log(await buildSite());
- else if(args.length===1&&args[0]==="--published")console.log(await buildSite(root,{releaseTag:await publishedTag(root)}));
- else throw Error("Usage: node scripts/build-site.mjs [--published]");
+ else if(args.length===1&&args[0]==="--published")console.log(await buildSite(root,await publishedIdentity(root)));
+ else if(args.length===1&&args[0]==="--published-master")console.log(await buildSite(root,await publishedIdentity(root,{master:true})));
+ else throw Error("Usage: node scripts/build-site.mjs [--published|--published-master]");
 }
