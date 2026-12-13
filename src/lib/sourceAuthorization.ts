@@ -53,7 +53,7 @@ export function revokeChangedBindings<T extends Catalog>(previous:Catalog,next:T
   }
   if(record(plugins.updateChecks)){
     const checks={...plugins.updateChecks};
-    for(const key of ["attempts","notified"]){
+    for(const key of ["attempts","notified","notificationIntents"]){
       if(record(checks[key]))checks[key]=omitKeys(checks[key],changed);
     }
     plugins.updateChecks=checks;

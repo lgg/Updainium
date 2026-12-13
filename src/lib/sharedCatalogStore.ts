@@ -1,6 +1,6 @@
 import {invoke} from "@tauri-apps/api/core";
 import {guiShutdown} from "./guiShutdown.ts";
-import {catalogNotificationClaim,deliverCatalogNotification,nextNotificationIntent,type NotificationIntent} from "./catalogNotifications.ts";
+import {catalogNotificationClaim,deliverCatalogNotification,handoffNotification,nextNotificationIntent,type NotificationIntent} from "./catalogNotifications.ts";
 import {getSettings,isSettingsFileValid,updateSettings} from "./settings.svelte";
 import {catalogLocation,diffCatalog,localSubscriptions,locationKey,nextRefresh,parseCatalog,MAX_SUBSCRIPTIONS,type Location,type Catalog,type Subscription,type CatalogCredentialRef} from "./sharedCatalog.ts";
 
@@ -117,12 +117,12 @@ async function refreshSubscriptionInner(reviewed:Subscription,requestId:string,v
         });
       };
       const dispatch:NotificationIntent={...intent,state:"uncertain"};
-      await change(intent,dispatch);
-      if(!valid())throw Error("Catalog notification dispatch requires review.");
-      const current=localSubscriptions(getSettings().plugins.sharedCatalogs).find(r=>locationKey(r.location)===key);
-      if(!current?.notifyNew||current.credentialScope!==row.credentialScope||JSON.stringify(current.notificationIntent)!==JSON.stringify(dispatch))throw Error("Catalog notification review changed.");
-      await deliverCatalogNotification(dispatch,notify.send);
-      await change(dispatch,undefined,true);
+      await handoffNotification(async()=>{await change(intent,dispatch);return dispatch;},async(claim)=>{
+        if(!valid())throw Error("Catalog notification dispatch requires review.");
+        const current=localSubscriptions(getSettings().plugins.sharedCatalogs).find(r=>locationKey(r.location)===key);
+        if(!current?.notifyNew||current.credentialScope!==row.credentialScope||JSON.stringify(current.notificationIntent)!==JSON.stringify(claim))throw Error("Catalog notification review changed.");
+        await deliverCatalogNotification(claim,notify.send);
+      },async(claim)=>change(claim,undefined,true));
     }
   }
   if(!result)throw Error(problem??"Catalog refresh failed.");

@@ -361,7 +361,7 @@ export function restoreLibraryPreferences(backup: Backup, sources: { id: string;
   if(record(result.detachedSignatures))result.detachedSignatures=Object.fromEntries(Object.entries(result.detachedSignatures).filter(([id])=>idSet.has(id)));
   if(record(result.updateChecks)){
     const checks={...result.updateChecks};
-    for(const key of ["apps","attempts","notified"]){if(record(checks[key]))checks[key]=Object.fromEntries(Object.entries(checks[key]).filter(([id])=>idSet.has(id)));}
+    for(const key of ["apps","attempts","notified","notificationIntents"]){if(record(checks[key]))checks[key]=Object.fromEntries(Object.entries(checks[key]).filter(([id])=>idSet.has(id)));}
     result.updateChecks=checks;
   }
   for (const key of ["favorites", "pinned"]) {

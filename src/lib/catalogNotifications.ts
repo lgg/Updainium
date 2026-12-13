@@ -38,3 +38,15 @@ export function nextNotificationIntent(previous:NotificationIntent|undefined,cla
  if(previous?.state==="uncertain")return previous;
  return {...claim,state:"pending"};
 }
+
+/** Persist a dispatch intent before irreversible OS handoff. A failed
+ * dispatch or acknowledgement leaves the intent available for review. */
+export async function handoffNotification<C,R>(
+  claim:()=>Promise<C>,dispatch:(claim:C)=>Promise<R>,
+  acknowledge:(claim:C,result:R)=>Promise<void>,
+):Promise<R>{
+  const intent=await claim();
+  const result=await dispatch(intent);
+  await acknowledge(intent,result);
+  return result;
+}

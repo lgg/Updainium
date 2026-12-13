@@ -91,3 +91,55 @@ export function sameNotificationOffer(source:TrackedSource,row:TrackedSource|und
     JSON.stringify(row.skippedVersions??[])===JSON.stringify(source.skippedVersions??[])&&
     row.ignoreIndefinitely===source.ignoreIndefinitely&&row.ignoredUntil===source.ignoredUntil;
 }
+
+function notificationRecords(input:unknown):Record<string,unknown>{
+  return input&&typeof input==="object"&&!Array.isArray(input)?input as Record<string,unknown>:{};
+}
+/** Device-local uncertain handoff, not proof of OS display. */
+export function updateNotificationIntent(input:unknown,id:string):string|undefined{
+  const intents=notificationRecords(notificationRecords(input).notificationIntents);
+  const value=validSourceId(id)&&Object.hasOwn(intents,id)?intents[id]:undefined;
+  return validVersionIdentity(value)?value:undefined;
+}
+/** Re-evaluate the exact offer and permission inside the settings transaction.
+ * An unresolved intent must be reviewed, not replayed. */
+export function claimUpdateNotifications(
+  input:unknown,current:readonly TrackedSource[],offers:readonly TrackedSource[],
+  eligible:(row:TrackedSource)=>boolean,
+):{checks:Record<string,unknown>;claimed:TrackedSource[]}{
+  const checks=notificationRecords(input),prior=notificationRecords(checks.notified);
+  const intents=new Map<string,string>(),claimed:TrackedSource[]=[];
+  for(const row of current){
+    const value=updateNotificationIntent(checks,row.id);
+    if(value!==undefined)intents.set(row.id,value);
+  }
+  for(const offer of offers){
+    const matches=current.filter(row=>row.id===offer.id);
+    if(matches.length!==1||!validSourceId(offer.id))continue;
+    const row=matches[0],value=notificationOfferIdentity(row);
+    if(value===undefined||intents.has(row.id)||Object.hasOwn(prior,row.id)&&prior[row.id]===value||
+      !sameNotificationOffer(offer,row)||!eligible(row))continue;
+    intents.set(row.id,value);claimed.push(row);
+  }
+  return {checks:{...checks,notificationIntents:Object.fromEntries(intents)},claimed};
+}
+/** Acknowledge only the exact persisted intent. Records non-replay, not
+ * OS display. Rebinding/removal invalidates the device-local intent. */
+export function acknowledgeUpdateNotifications(
+  input:unknown,current:readonly TrackedSource[],claims:readonly {id:string;identity:string}[],
+):Record<string,unknown>{
+  const checks=notificationRecords(input),notified=new Map<string,string>(),intents=new Map<string,string>();
+  const prior=notificationRecords(checks.notified);
+  for(const row of current){
+    if(!validSourceId(row.id))continue;
+    const old=Object.hasOwn(prior,row.id)?prior[row.id]:undefined;
+    if(validVersionIdentity(old))notified.set(row.id,old);
+    const intent=updateNotificationIntent(checks,row.id);
+    if(intent!==undefined)intents.set(row.id,intent);
+  }
+  for(const claim of claims){
+    if(intents.get(claim.id)!==claim.identity)continue;
+    intents.delete(claim.id);notified.set(claim.id,claim.identity);
+  }
+  return {...checks,notificationIntents:Object.fromEntries(intents),notified:Object.fromEntries(notified)};
+}

@@ -1191,6 +1191,7 @@
     "provider": "Provider"
   },
   "automation": {
+    "uncertainNotification": "The previous update notification may have been handed off to the system. Review the current update before acknowledging; the notification will not be sent again automatically.",
     "permission": {
       "unknown": "Checking OS notification permission…",
       "granted": "OS notification permission: granted.",

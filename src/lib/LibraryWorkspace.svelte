@@ -103,6 +103,8 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
 import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } from "#lib/updateAll";
   import { normalizeUpdateCheckInterval } from "#lib/updateSchedule";
+  import { handoffNotification } from "#lib/catalogNotifications";
+  import { claimUpdateNotifications, acknowledgeUpdateNotifications, updateNotificationIntent } from "#lib/scheduleRecords";
   import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
   import Button from "@smui/button";
   import Card from "@smui/card";
@@ -2640,23 +2642,51 @@ const downloadStatusLabel = $derived(
     return status;
   }
 
-  async function notifyUpdatesAvailable(offers:readonly TrackedSource[], explicit = false, cancelled?:()=>boolean): Promise<TrackedSource[]> {
+  async function acknowledgeUpdateNotification(id:string,identity:string):Promise<void>{
+    try{
+      await updateSettings(current=>({...current,plugins:{...current.plugins,updateChecks:acknowledgeUpdateNotifications(current.plugins.updateChecks,current.sources,[{id,identity}])}}));
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
+  }
+
+  async function notifyUpdatesAvailable(offers:readonly TrackedSource[], explicit = false, cancelled?:()=>boolean): Promise<boolean> {
     try {
       const granted = (await isPermissionGranted()) || (explicit && (await requestPermission()) === "granted");
-      if (!granted||pageDisposed||cancelled?.()) return [];
-      const current=offers.filter(source=>{
-        const row=sources.find(item=>item.id===source.id);
-        return !!row&&sameNotificationOffer(source,row)&&!isIgnored(row)&&hasUpdate(row)&&!installedCheckErrors.includes(row.id)&&(appPreference(row.id).notify??getSetting("plugins.updateChecks.notifications")===true);
+      if (!granted||pageDisposed||cancelled?.()) return true;
+      const eligible=(row:TrackedSource)=>{
+        const local=sources.find(item=>item.id===row.id);
+        return !pageDisposed&&!cancelled?.()&&!!local&&sameNotificationOffer(row,local)&&!isIgnored(local)&&hasUpdate(local)&&!installedCheckErrors.includes(local.id)&&(appPreference(local.id).notify??getSetting("plugins.updateChecks.notifications")===true);
+      };
+      await handoffNotification(async()=>{
+        let claimed:TrackedSource[]=[];
+        await updateSettings(current=>{
+          const result=claimUpdateNotifications(current.plugins.updateChecks,current.sources,offers,eligible);
+          claimed=result.claimed;
+          return {...current,plugins:{...current.plugins,updateChecks:result.checks}};
+        });
+        return claimed;
+      },async(claimed)=>{
+        if(!claimed.length)return [];
+        const committed=getSettings();
+        const ready=claimed.filter(row=>{
+          const current=committed.sources.find(item=>item.id===row.id);
+          return !!current&&sameNotificationOffer(row,current)&&eligible(current)&&updateNotificationIntent(committed.plugins.updateChecks,row.id)===notificationOfferIdentity(row);
+        });
+        if(!ready.length)return [];
+        await sendNotification({
+          title:t("snackbar.updatesAvailable"),
+          body:t("snackbar.notificationBody",{count:ready.length}),
+        });
+        return ready;
+      },async(_claimed,ready)=>{
+        if(!ready.length)return;
+        await updateSettings(current=>({...current,plugins:{...current.plugins,updateChecks:acknowledgeUpdateNotifications(
+          current.plugins.updateChecks,current.sources,ready.flatMap(source=>{const identity=notificationOfferIdentity(source);return identity===undefined?[]:[{id:source.id,identity}];})
+        )}}));
       });
-      if(!current.length)return [];
-      sendNotification({
-        title: t("snackbar.updatesAvailable"),
-        body: t("snackbar.notificationBody", { count:current.length }),
-      });
-      return current;
+      return true;
     } catch (error) {
       showSnackbar(t("errors.couldNotSendNotification", { error: messageOf(error) }), 6000, "error");
-      return [];
+      return false;
     }
   }
 
@@ -2699,12 +2729,7 @@ const downloadStatusLabel = $derived(
       const notifyGlobal=getSetting("plugins.updateChecks.notifications")===true;
       const previous=(getSetting("plugins.updateChecks.notified") ?? {}) as Record<string,string>;
       const notified=newNotificationOffers(updates.filter(source=>targetIds.has(source.id)&&(appPreference(source.id).notify ?? notifyGlobal)),previous);
-      const delivered=notified.length?await notifyUpdatesAvailable(snapshotCatalog(notified),options.notify,options.cancelled):[];
-      if(delivered.length) {
-        await updateSettings(current=>({...current,plugins:{...current.plugins,updateChecks:mergeScheduleRecords(
-          current.plugins.updateChecks,current.sources,"notified",delivered.flatMap(source=>{const value=notificationOfferIdentity(source);return value===undefined?[]:[{source,value}];})
-        )}}));
-      }
+      if(notified.length&&!await notifyUpdatesAvailable(snapshotCatalog(notified),options.notify,options.cancelled))outcome="partial";
       if(pageDisposed||options.cancelled?.())return "cancelled";
       const prefetchGlobal=getSetting("plugins.updateChecks.prefetch")===true;
       for(const source of updates.filter(source=>targetIds.has(source.id)&&(appPreference(source.id).prefetch ?? prefetchGlobal)&&needsVerifiedPrefetch(source)&&!isSelfPortable(source)&&!isReleaseBlocked(source))){
@@ -3971,6 +3996,11 @@ const downloadStatusLabel = $derived(
               <button type="button" class="mark-current-button" disabled={!!weeklyRunning||scheduledCheckRunning||anyOperationInFlight()} onclick={()=>saveWeeklyJob(detailSource)}>{t("actions.save")}</button>
               <button type="button" class="mark-current-button" onclick={()=>jobEditorSource=""}>{t("actions.cancel")}</button>
               </fieldset>
+            {/if}
+            {#if updateNotificationIntent(getSettings().plugins.updateChecks,detailSource.id)}
+              {@const intent=updateNotificationIntent(getSettings().plugins.updateChecks,detailSource.id)!}
+              <div class="detail-extension" role="status">{t("automation.uncertainNotification")}</div>
+              <button type="button" class="mark-current-button" disabled={scheduledCheckRunning||!!weeklyRunning} onclick={()=>acknowledgeUpdateNotification(detailSource.id,intent)}>{t("catalogs.acknowledge")}</button>
             {/if}
             {#each (detailSource.packageIdentity ? ["notify"] : ["notify","prefetch"]) as key}
               <label class="filter-field"><span>{t("automation."+key)}</span><select value={appPreference(detailSource.id)[key as "notify"|"prefetch"]===undefined?"inherit":String(appPreference(detailSource.id)[key as "notify"|"prefetch"])} onchange={e=>saveAppPreference(detailSource.id,{[key]:e.currentTarget.value==="inherit"?undefined:e.currentTarget.value==="true"})}><option value="inherit">{t("automation.inherit")}</option><option value="true">{t("automation.enabled")}</option><option value="false">{t("automation.disabled")}</option></select></label>
