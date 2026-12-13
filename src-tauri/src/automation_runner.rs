@@ -80,7 +80,27 @@ fn install(config:&Path,cache:&Path,root:&mut Value,expected_catalog:&mut String
     portable::automatic_ready(directory,id,url,from)?;
     let tokens=crate::github::ApiTokenState::default();
     let access=release_native::access(&row)?;
-    let asset_result=tauri::async_runtime::block_on(crate::prefetch_verified(cache,&tokens,asset_url.into(),asset.into(),digest.into(),id.into(),access))?;
+    let asset_result={
+        // This synchronous scheduled worker owns the catalog lease for the
+        // entire transfer. Use the same bounded verified cache path as the GUI,
+        // with unattended-install consent (not optional GUI prefetch consent).
+        let deadline=std::time::Instant::now()+crate::download_budget::configured_limit(root,true);
+        let check=||crate::prefetch_deadline(deadline);
+        let commit_check=||->Result<(),String>{
+            check()?;
+            super::os_scheduler::require_registration(config,cache)?;
+            require_current(config,expected_catalog)?;
+            crate::automatic_updates::authorize(config,&request)?;
+            portable::automatic_ready(directory,id,url,from)?;
+            check()
+        };
+        tauri::async_runtime::block_on(async{
+            tokio::select!{
+                result=crate::prefetch_verified_inner(cache,&tokens,asset_url.into(),asset.into(),digest.into(),id.into(),access,&check,&commit_check)=>result,
+                _=tokio::time::sleep_until(tokio::time::Instant::from_std(deadline))=>Err("Automatic download deadline exceeded.".into())
+            }
+        })?
+    };
     // The download may have taken minutes. Recheck both the durable catalog
     // and local registration before recording or entering a native mutation.
     super::os_scheduler::require_registration(config,cache)?;
