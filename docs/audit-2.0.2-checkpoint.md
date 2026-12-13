@@ -1,0 +1,116 @@
+# v2.0.2 — legacy commit reconciliation and audit checkpoint
+
+Baseline master `4901ee4fe29f015116f5c215fba35dbf1b8787b4`; legacy reference `cf72ae3cafcc9012938e7e89fec4e4a9720c8ce6`. This is a risk-oriented source/contract review, not a fully repeated line-by-line patch review. Historical reconciliation is documented in [branch-reconciliation.md](branch-reconciliation.md) and merged PR #20; old commits are not ancestors of master. The mapping below accounts for every one of the 60 unique commit subjects and their feature groups. No legacy code is wholesale merged; the reference branch stays intact.
+
+## Assets, cache, direct installer and shared operation safeguards
+
+Current evidence: src/lib/assets.ts, src/lib/downloadCache.ts, src/lib/downloadFlow.ts, src/lib/operationHistory.ts; tests/assets.test.mjs, tests/downloadCache.test.ts, tests/downloadFlow.test.mjs; native journal/interlock.
+
+- `b3865e0` — Audit v1.8: reject ambiguous assets and preserve unresolved installer integrity
+- `1eeae79` — Coordinate native and direct mutations and refresh native updates explicitly
+- `8177b11` — Persist external installer launch intent before opening and preserve uncertain outcomes
+
+## Backup, preferences, identity and Gist
+
+Current evidence: src/lib/backup.ts, src/lib/appearanceModel.ts, src/lib/gistSyncCycle.ts, src/lib/gistSync.svelte.ts, src-tauri/src/gist_git.rs, src-tauri/src/package_managers/journal.rs; tests/backup.test.mjs, tests/appearanceModel.test.ts, tests/gistSyncCycle.test.mjs, tests/packageIdentity.test.ts.
+
+- `ca06786` — Introduce reviewed v2 backup schema with local data redaction and offline appearance
+- `358121f` — Add opt-in Gist backup scheduling with revision conflict detection and safe restore guards
+- `b17b037` — Audit backup identity mapping, sync write uncertainty and package isolation
+- `7881daf` — Make Gist updates revision-conditional and block public private-repository backups
+- `49d14c0` — Integrate exact user-scope Microsoft Store actions and tighten native identity checks
+- `1861a50` — Protect backup restoration against pending operations, identity collisions and preference loss
+- `ff1dfaa` — Bind automatic Gist synchronization to the selected account and main backup
+- `6968f94` — Reject conflicting native installation aliases and update release audit
+
+## Manager registry, discovery, import, query and CLI
+
+Current evidence: src/lib/nativeManagerContract.json, src/lib/packageIdentity.ts, src-tauri/src/package_managers/adapters.rs, query.rs, actions.rs, extension.rs, journal.rs, src-tauri/src/bin/updainium-cli.rs; tests/packageIdentity.test.ts, tests/nativeActionReview.test.ts, tests/inventoryPackages.test.ts.
+
+- `cab51c4` — Introduce native package manager registry and bounded read-only inventories
+- `79fb7dc` — Integrate selective package inventory imports, scoped identities and CLI discovery
+- `d5e2fc6` — Audit native identity checks, confirmation boundaries and outstanding roadmap scope
+- `eb1ceb0` — Centralize adapter capabilities and add read-only package CLI queries
+- `92f2bc9` — Add bounded APT and Homebrew search, multi-source queries and native plan revalidation
+- `846f894` — Persist native package operation interlock and expose explicit recovery review
+- `cab1725` — Implement adapter-native read-only update checks for APT, Flatpak, Homebrew and Pacman
+- `54d6d29` — Surface native update capabilities in library and CLI, preserve unknown state
+- `f4a5646` — Expand Windows native adapters with structured WinGet and Scoop queries and Chocolatey update detection
+- `6878963` — Expand Homebrew native operations and Linux/macOS package search and update adapters
+- `de098e8` — Add selected-source cancellable package searches, paged previews and explicit WinGet scope
+- `eba8a2a` — Expose local manager versions and confirmation-gated native CLI actions
+- `62cbfbc` — Label native confirmation with the actual operation
+- `1cb59f6` — Register explicitly trusted fingerprint-pinned read-only native package adapters
+- `bf635ea` — Bound external adapter fingerprint memory and document current native capabilities
+- `47a210b` — Run bounded concurrent manager searches with shared cancellation and document safe capability limits
+
+## Private provider and catalog trust
+
+Current evidence: src-tauri/src/private_provider.rs, src-tauri/src/provider_http.rs, src/lib/privateAccess.ts, src/lib/backup.ts; tests/privateAccess.test.mjs, tests/privateEndpointPolicy.test.mjs, tests/backup.test.mjs.
+
+- `cbd45ae` — Add repository-scoped keychain credentials and authenticated provider requests
+- `f56d2e6` — Route private release assets through scoped authenticated downloads and credential-free redirects
+- `589366a` — Wire private repository selection, credentials, history and downloads into catalog and backup flows
+- `dec835c` — Resolve Gitea private assets through scoped attachment metadata and sanitize redirects
+- `f4473bb` — Keep unambiguous RPM inventory visible and validate private backup scopes
+
+## Exact native mutations, candidate revision and migration
+
+Current evidence: src-tauri/src/package_managers/adapters/{apt,aur,winget,macports,dnf,flatpak,snap,chocolatey,pacman,scoop,homebrew}.rs, actions.rs, query.rs; tests/nativeActionReview.test.ts, tests/nativeMigration.test.ts, tests/nativeRepositoryEvidence.test.ts, tests/packageIdentity.test.ts.
+
+- `bc5f0b6` — Add scoped native operation planning and Flatpak search with verified outcomes
+- `d997dd4` — Revalidate exact native candidates, detect Flatpak commit updates and project native status to CLI
+- `21861a3` — Add native Snap mutations and validated per-app WinGet installer options
+- `6134362` — Distinguish possible cross-source duplicates and review verified APT tracking migration
+- `dbe69b1` — Add explicit Chocolatey community catalog search
+- `1eaecca` — Add exact APT operations and guarded local Chocolatey and Pacman removal
+- `90e234b` — Enforce exact native version targets and allow newer non-skipped candidates
+- `40cbbbc` — Require backend ownership proof for APT and RPM tracking migration
+- `10e30f0` — Add repository-pinned DNF upgrades and protect privileged executable resolution
+- `3d05be7` — Implement bounded MacPorts operations with exact selectors and existing authorization
+- `c8a37a6` — Deduplicate native identities across imports and backups and preserve migration policies
+- `482d58b` — Extend exact native scope support and qualify APT and AUR catalog records
+- `1ced9f0` — Validate exact upgrade targets and preserve independent scope choices
+- `20daa10` — Bind Flatpak and Snap update revisions and test query process safeguards
+- `9138998` — Support exact Chocolatey upgrades and dependency-checked RPM removal with DNF version-specific queries
+- `662014a` — Install repository-specific RPM packages and verify native recorded origin before changes
+- `8063350` — Enable explicitly reviewed Chocolatey community installs into local package identity
+- `7d42d80` — Use supported PowerShell 7 WinGet client and verify actual installed scope independently
+- `05bfc9a` — Add verified native tracking refinement for WinGet scopes and RPM repository ownership
+- `30871a6` — Integrate foreign Arch inventory and explicit interactive AUR helper review without automatic builds
+
+## Superseded version manifests
+
+Current evidence: Current package/Cargo/Tauri manifests and lockfiles target 2.0.2; do not restore version 1.9.0..
+
+- `80a1c94` — Prepare 1.9.0 version manifests and document implemented capability boundaries
+
+## Obsolete legacy CI policy
+
+Current evidence: Direct comparison 6968f94..cf72ae3 changes seven legacy workflow files; do not restore retired runner policy. CLI smoke assertions recovered into tests/external-cli-windows.ps1 without running a duplicate suite..
+
+- `f5aeebd` — ci: prevent hosted runner use on legacy development branch [skip ci]
+- `498190e` — ci: prevent hosted runner use on legacy development branch [skip ci]
+- `7c7db32` — ci: prevent hosted runner use on legacy development branch [skip ci]
+- `82fdb6e` — ci: prevent hosted runner use on legacy development branch [skip ci]
+- `05ecc36` — ci: prevent hosted runner use on legacy development branch [skip ci]
+- `3645104` — ci: prevent hosted runner use on legacy development branch [skip ci]
+- `cf72ae3` — ci: prevent hosted runner use on legacy development branch [skip ci]
+
+## Verified changes in this candidate
+
+- Version manifests and lockfiles: application version 2.0.2; dependency versions preserved. The already published v2.0.1 tag and assets remain immutable.
+- Site publication was hardcoded to v2.0.1 and rejected the next tag. Updated exact reviewed source version and all four pages, replaced obsolete development-branch links with current-source links, retained strict publication conversion to the exact tag and rejection of unreviewed wording, regenerated all 25 search entries. No live publication performed.
+- All 15 README files now point to the fork's actual portable download and checksum. English/Russian describe the fork, other 13 historical translations retain their body with explicit localized scope notice and no stale direct upstream asset buttons.
+- Release workflow runs Reclaim once in its independent mandatory integration job, after the exact package handoff, rather than coupling it to Rust test execution. Same suite and assertions; publisher still depends on all integration jobs. Transport-only probe remains in native job.
+- Restored missing packaged Windows CLI smoke assertions from the older verification script: exact binary version/capabilities, manager override denial even with imported opt-in, malformed queue/migration requests, and history projection/filter/redaction. Existing hard-link, portable config, Unicode dispatch, and unconfirmed delivery checks retained.
+- Isolated exact committed site functions: 13/13 checks passed using V8, including correct tag/release identity, rejection of wrong tags/draft/mismatched commit/unreviewed candidate copy/old branch link, all four pages and 25 valid search rows. Not a full filesystem or live website build.
+- Exact releaseWorkflow.test.mjs test bodies executed in an isolated V8 assertion harness with current repository file contents: 4/4 cases, 86 assertions. This is static contract evidence, not execution through Node's full repository test runner.
+- Targeted test marker scan: 12 critical test files including CLI/portable, release, site, backup, Gist and native review tests; no matches for skip/todo/only, ignored assertions, trivial assert(true), or suspicious workaround markers. Also inspected native adapter, journal, provider, backup and cache sources; one comment about not bypassing pin/skip protection explains an invariant. This is not exhaustive semantic/comment review of the 502 enumerated code/config files.
+- Previous exact Windows CI 49057829073 verified the master application code before this release-version and test/site/workflow preparation; do not transfer that green status to the new candidate. Full local checkout remains blocked by GitHub DNS, Cargo and Windows PowerShell unavailable. No new remote CI or publication authorized.
+
+## Outstanding gates
+
+The full 60-commit subject/path ledger is complete, but some legacy patch-level equivalence and platform-specific acceptance are still unverified. Keep develop/v1.9.0-package-integrations. Do not mark all A01–A109 accepted, close #29/#18, or declare full audit complete from these targeted checks. Native WinGet query architecture is deliberately different from the legacy PowerShell-client path; exact CLI table parsing fails closed when evidence is ambiguous. All current adapter/native acceptance boundaries remain in docs/native-managers.md.
+
+The user requested preparation without intermediate CI or publication. Keep the candidate in release/v2.0.2 until remaining audit is resolved and explicit final release authorization is given under RELEASE.md. No tag or release request mutation.
