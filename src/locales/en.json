@@ -322,7 +322,9 @@
     "translationFailed": "Translation failed: {error}",
     "translationFailedGeneric": "Translation failed.",
     "updateCheckError": "Could not check for updates: {error}",
-    "installerArchiveReview": "This release offers a ZIP named as an installer, not an automatically recognized portable package. Review its contents and use an explicit asset selection only if it contains a portable app, or select ordinary Setup installation."
+    "installerArchiveReview": "This release offers a ZIP named as an installer, not an automatically recognized portable package. Review its contents and use an explicit asset selection only if it contains a portable app, or select ordinary Setup installation.",
+    "dragDropUnavailable": "Drag-and-drop is unavailable: {error}. You can still select an application file.",
+    "downloadProgressUnavailable": "Live download progress is unavailable: {error}. Download completion and errors are still reported."
   },
   "snackbar": {
     "appRunningNoFocus": "{appName} is already running. Its window could not be activated.",
@@ -1268,7 +1270,11 @@
     "completionCommitted": "Verified completion was saved. Refresh inventory before another native operation.",
     "completionChanged": "Native completion evidence changed or is still supervised. Refresh recovery status.",
     "completionPending": "Verified native completion is retained for review: {error}",
-    "processStatus": {"running":"Original manager is still running. Wait before reconciliation.","exited":"Original manager process has exited. Verify that no detached installer remains active.","unknown":"Process termination could not be established. Manually verify the manager and all installers have stopped."},
+    "processStatus": {
+      "running": "Original manager is still running. Wait before reconciliation.",
+      "exited": "Original manager process has exited. Verify that no detached installer remains active.",
+      "unknown": "Process termination could not be established. Manually verify the manager and all installers have stopped."
+    },
     "title": "Native package managers",
     "description": "Explicit discovery, inventory and supported native operations. Packages are never installed, removed, imported or updated automatically.",
     "discover": "Detect local managers",

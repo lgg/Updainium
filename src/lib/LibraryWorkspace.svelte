@@ -78,7 +78,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { registerCommand } from "#lib/commands";
   import { loadUserPlugins, resolveProvider, isBuiltInProvider } from "#lib/registry";
   import { t } from "#lib/i18n";
-  import {formatReleaseDate} from "./releaseDate.ts";
+  import {formatReleaseDate,releaseTimestamp} from "./releaseDate.ts";
   import { appendRepositorySources, removeTrackedSource, saveTrackedSource } from "#lib/settingsModel";
   import {sameSourceUrl,sourceKey} from "#lib/sourceIdentity";
   import { getSettings, getSetting, loadSettings, setSetting, updateSettings, isSettingsFileValid } from "#lib/settings.svelte";
@@ -843,10 +843,9 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         }
 
         if (sortBy === "lastUpdated") {
-          const aDate = Date.parse(a.releaseDate??"");
-          const bDate = Date.parse(b.releaseDate??"");
-          if(Number.isFinite(aDate)!==Number.isFinite(bDate))return Number.isFinite(aDate)?-1:1;
-          if(Number.isFinite(aDate)&&Number.isFinite(bDate)&&aDate!==bDate)return sortDirection==="asc"?aDate-bDate:bDate-aDate;
+          const aDate=releaseTimestamp(a.releaseDate),bDate=releaseTimestamp(b.releaseDate);
+          if((aDate!==undefined)!==(bDate!==undefined))return aDate!==undefined?-1:1;
+          if(aDate!==undefined&&bDate!==undefined&&aDate!==bDate)return sortDirection==="asc"?aDate-bDate:bDate-aDate;
         }
 
         if (sortBy === "name") {
@@ -1835,6 +1834,8 @@ const downloadStatusLabel = $derived(
       .then((stopListening) => {
         if (disposed) stopListening();
         else unlisten = stopListening;
+      }).catch(error=>{
+        if(!disposed&&!pageDisposed){appFileDragOver=false;showSnackbar(t("errors.dragDropUnavailable",{error:messageOf(error)}),6000,"error");}
       });
     return () => {
       disposed = true;
@@ -1853,6 +1854,8 @@ const downloadStatusLabel = $derived(
     }).then((stopListening) => {
       if (disposed) stopListening();
       else unlisten = stopListening;
+    }).catch(error=>{
+      if(!disposed&&!pageDisposed)showSnackbar(t("errors.downloadProgressUnavailable",{error:messageOf(error)}),6000,"error");
     });
     return () => {
       disposed = true;
@@ -3794,6 +3797,7 @@ const downloadStatusLabel = $derived(
   const batchUnfavorite=()=>batchPreference("favorites",false);
 
   function openFilterSheet(): void {
+    showViewsMenu = false;
     showFilterSheet = true;
   }
 
@@ -4846,6 +4850,12 @@ aria-label={t("dialogs.checkForUpdates")}
                       <label><input type="checkbox" bind:checked={filterCheckFailures} /><span class="filter-name">{t("menus.checkFailures")}</span><span class="filter-count">{sources.filter((s) => hasCheckFailure(s)).length}</span></label>
                       <label><input type="checkbox" bind:checked={filterFavorites} /><span class="filter-name">{t("menus.favorites")}</span><span class="filter-count">{favoriteIds.size}</span></label>
                       <label><input type="checkbox" bind:checked={filterRecent} /><span class="filter-name">{t("menus.recent")}</span><span class="filter-count">{sources.filter((s) => isRecentSource(s, { now: new Date(observationReviewTime) })).length}</span></label>
+                    </div>
+                    <div class="menu-section">
+                      <div class="segmented" role="group" aria-label={t("menus.filters")}>
+                        <button type="button" onclick={openFilterSheet}>{t("dialogs.filterApps")}</button>
+                        <button type="button" disabled={!hasActiveFilters} onclick={()=>clearFilters()}>{t("filters.reset")}</button>
+                      </div>
                     </div>
                   </div>
                 {/if}
