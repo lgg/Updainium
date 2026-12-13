@@ -1206,7 +1206,7 @@ const downloadStatusLabel = $derived(
   async function migrateToNative(source:TrackedSource,items:PackageIdentity[]):Promise<void>{
     if(!lifecycleAllowed(source)||items.length!==1||anyOperationInFlight()||checking.includes(source.id)||!isSettingsFileValid())throw new Error(t("nativeManagers.migrationBlocked"));
     const identity=packageIdentity(items[0]);
-    if(!identity||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||!source.appIdentifier||source.portableDirectory||source.packageIdentity)throw new Error(t("nativeManagers.migrationBlocked"));
+    if(!identity||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||!source.appIdentifier||source.privateProvider!==undefined||source.portableDirectory||source.packageIdentity)throw new Error(t("nativeManagers.migrationBlocked"));
     const signature=migrationSourceSignature(source);
     const observe=async()=>{
       const [oldVersion,inventory]=await Promise.all([invoke<string|null>("get_installed_app_version",{identifier:source.appIdentifier,expectedScope:identity.scope,...(identity.manager==="dnf"?{expectedManager:"dnf"}:{})}),invoke<NativeQueryResult>("query_package_manager",{manager:identity.manager,request:{kind:"installed"}})]);
@@ -1570,7 +1570,7 @@ const downloadStatusLabel = $derived(
         case "library": showLibrary(); break;
         case "queue-review": revealQueue();showSnackbar(t("updateAll.queueInactive"));break;
         case "migration-review":{
-          if(!source?.appIdentifier||source.portableDirectory||source.packageIdentity||source.trackingOnly||!lifecycleAllowed(source))throw Error(t("nativeManagers.migrationBlocked"));
+          if(!source?.appIdentifier||source.privateProvider!==undefined||source.portableDirectory||source.packageIdentity||source.trackingOnly||!lifecycleAllowed(source))throw Error(t("nativeManagers.migrationBlocked"));
           showLibrary();selectedSourceId=source.id;migrationReviewId=source.id;
           await tick();
           if(migrationRoot){migrationRoot.open=true;migrationRoot.scrollIntoView({block:"start"});}
@@ -4383,7 +4383,7 @@ const downloadStatusLabel = $derived(
             {@const pending=pendingInstaller(normalizeHistory(getSettings().operationHistory),selectedSource)!}
             <section class="detail-card padded-detail" aria-label={t("download.installReviewTitle")}><strong>{t("download.installReviewTitle")}</strong><p class="detail-hint">{t("download.installReviewHint",{version:pending.to??"—"})}</p><div class="detail-tool-grid"><button class="mark-current-button" type="button" disabled={anyOperationInFlight()||checkingInstalledIds.includes(selectedSource.id)||!selectedSource.appIdentifier} onclick={()=>checkInstalled(selectedSource,true)}>{t("cards.checkAgain")}</button><button class="mark-current-button" type="button" disabled={anyOperationInFlight()} onclick={()=>editSource(selectedSource)}>{t("dialogs.editApp")}</button></div></section>
           {/if}
-          {#if selectedSource.appIdentifier&&!selectedSource.portableDirectory}<details class="detail-card padded-detail" bind:this={migrationRoot} open={migrationReviewId===selectedSource.id}><summary>{t("nativeManagers.migrationTitle")}</summary><p>{t("nativeManagers.migrationHint")}</p><ManagerDiscovery onImport={items=>migrateToNative(selectedSource!,items)} existing={sources.map(source=>source.url)} single /></details>{/if}
+          {#if selectedSource.appIdentifier&&selectedSource.privateProvider===undefined&&!selectedSource.portableDirectory}<details class="detail-card padded-detail" bind:this={migrationRoot} open={migrationReviewId===selectedSource.id}><summary>{t("nativeManagers.migrationTitle")}</summary><p>{t("nativeManagers.migrationHint")}</p><ManagerDiscovery onImport={items=>migrateToNative(selectedSource!,items)} existing={sources.map(source=>source.url)} single /></details>{/if}
           <section class="detail-card release-card" aria-label={t("detail.latestRelease")}>
             <div class="detail-release">
               <div class="detail-section-label">

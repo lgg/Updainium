@@ -53,3 +53,17 @@ test("migration cannot discard malformed policy or ambiguous architecture eviden
  assert.throws(()=>migrationTargetVersion(source,target,{...inventory,packages:[{...inventory.packages[0],version:"1\n2"}]}));
  assert.notEqual(migrationSourceSignature(source),migrationSourceSignature({...source,installationOrigin:"manual"}));
 });
+
+
+test("private repository tracking cannot silently switch to a native source",()=>{
+ const privateSource={...source,privateProvider:"github" as const};
+ assert.throws(()=>migrationTargetVersion(privateSource,target,inventory));
+ assert.throws(()=>previewNativeMigration(privateSource,target,"1","1",[],inventory));
+});
+test("native tracking switch preserves private catalog provenance and binds it to review",()=>{
+ const privateOrigin={...source,privateCatalogOrigin:true as const};
+ const preview=previewNativeMigration(privateOrigin,target,"1","1",[],inventory);
+ assert.equal(preview.replacement.privateCatalogOrigin,true);
+ assert.equal(previewNativeMigration(source,target,"1","1",[],inventory).replacement.privateCatalogOrigin,undefined);
+ assert.notEqual(migrationSourceSignature(privateOrigin),migrationSourceSignature(source));
+});
