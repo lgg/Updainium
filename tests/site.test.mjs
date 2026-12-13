@@ -4,7 +4,7 @@ import {readFile,rm,mkdtemp,mkdir,cp,writeFile,access} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {resolveLocale,localLink,selectPackage,suggestPlatform,localeMetadata,siteRoutes,uiText,parseSearchRows,searchRows} from "../site/site-model.js";
-import {buildSite,checkPublishedRelease,renderPublishedPage,renderSharedChrome,markdownAnchors,documentationTag} from "../scripts/build-site.mjs";
+import {buildSite,checkPublishedRelease,checkPublishedMaster,renderPublishedPage,renderSharedChrome,markdownAnchors,documentationTag} from "../scripts/build-site.mjs";
 const tag=documentationTag;
 const asset=name=>({name,browser_download_url:"https://github.com/lgg/Updainium/releases/download/"+tag+"/"+name,digest:"sha256:"+"a".repeat(64)});
 const release=()=>({draft:false,prerelease:false,tag_name:tag,assets:[asset("Updainium_x64_portable.zip"),asset("SHA256SUMS")]});
@@ -105,4 +105,20 @@ test("reviewed site version matches the release manifests without accepting a di
  assert.throws(()=>renderPublishedPage("Documentation","v2.0.1"));
  assert.throws(()=>renderPublishedPage("Documentation","v2.0.3"));
  assert.throws(()=>renderPublishedPage('<a href="https://github.com/lgg/Updainium/blob/develop/v1.8.0-core-management/docs/themes.md">old</a>',documentationTag));
+});
+
+test("master publication admits only a matching stable release ancestor and pins current documentation",async()=>{
+ const head="b".repeat(40),releaseHead="a".repeat(40);
+ assert.deepEqual(checkPublishedMaster("2.0.2",release(),head,releaseHead,true),{releaseTag:tag,docRef:head});
+ assert.throws(()=>checkPublishedMaster("2.0.2",release(),head,releaseHead,false));
+ assert.throws(()=>checkPublishedMaster("2.0.2",release(),"master",releaseHead,true));
+ assert.throws(()=>checkPublishedMaster("2.0.2",release(),head,"bad",true));
+ const draft=release();draft.draft=true;assert.throws(()=>checkPublishedMaster("2.0.2",draft,head,releaseHead,true));
+ assert.throws(()=>renderPublishedPage("Documentation",tag,"master"));
+ const {out}=await buildSite(undefined,{releaseTag:tag,docRef:head});
+ try{
+  const html=await readFile(join(out,"guide/index.html"),"utf8");
+  assert.ok(html.includes("/blob/"+head+"/docs/themes.md"));
+  assert.doesNotMatch(html,/candidate|not yet released|\/blob\/master\//i);
+ }finally{await rm(out,{recursive:true,force:true});}
 });
