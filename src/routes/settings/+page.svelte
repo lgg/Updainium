@@ -74,15 +74,24 @@ import { locale, locales, t } from "#lib/i18n";
   let backgroundKnown=$state(false);
   let backgroundChanging = $state(false);
   let startOnLogin = $state(false);
+  let startOnLoginKnown=$state(false);
+  let startOnLoginChecking=$state(false);
+  async function refreshStartOnLogin(){
+    if(startOnLoginChecking)return;
+    startOnLoginChecking=true;
+    try{startOnLogin=await isEnabled();startOnLoginKnown=true;}
+    catch(cause){startOnLoginKnown=false;showSnackbar(messageOf(cause),6000,"error");}
+    finally{startOnLoginChecking=false;}
+  }
   let startOnLoginChanging = $state(false);
   let updateCheckInterval = $state<UpdateCheckInterval>("disabled");
-  let notifyUpdates = $state(false);
+  const notifyUpdates=$derived(getSetting("plugins.updateChecks.notifications")===true);
   let notifyPermission=$state<"unknown"|"granted"|"not-granted"|"unavailable">("unknown");
   let notifyPermissionBusy=$state(false);
   async function refreshNotifyPermission(){try{notifyPermission=await isPermissionGranted()?"granted":"not-granted";}catch{notifyPermission="unavailable";}}
   async function enableNotifyPermission(){if(notifyPermissionBusy)return;notifyPermissionBusy=true;try{notifyPermission=await isPermissionGranted()||await requestPermission()==="granted"?"granted":"not-granted";}catch{notifyPermission="unavailable";}finally{notifyPermissionBusy=false;}}
   onMount(()=>{void refreshNotifyPermission();const refresh=()=>{if(!document.hidden&&!notifyPermissionBusy)void refreshNotifyPermission();};window.addEventListener("focus",refresh);document.addEventListener("visibilitychange",refresh);return()=>{window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh);};});
-  let automaticUpdatesEnabled=$state(false);
+  const automaticUpdatesEnabled=$derived(getSetting("plugins.automaticUpdates.enabled")===true);
   async function saveGlobalAutomationPolicy(patch:AutomationOverride){
     if(!ready||busy)throw Error(t("operations.notCompleted"));
     busy=true;
@@ -104,7 +113,7 @@ import { locale, locales, t } from "#lib/i18n";
     catch(error){showSnackbar(messageOf(error),6000,"error");await refreshOsScheduler();}
     finally{osSchedulerBusy=false;}
   }
-  let prefetchUpdates = $state(false);
+  const prefetchUpdates=$derived(getSetting("plugins.updateChecks.prefetch")===true);
   let releaseNotesTranslationEnabled = $state(false);
   let releaseNotesTranslationLanguage = $state("en");
   let translationCacheStatus = $state("");
@@ -116,6 +125,8 @@ import { locale, locales, t } from "#lib/i18n";
   let installerCacheDirectory = $state("");
   let installerCacheSize = $state(0);
   let installerCacheCount = $state(0);
+  let installerCacheState=$state<"loading"|"known"|"unavailable">("loading");
+  let installerCacheBusy=$state(false);
 
   function clearTranslationCache(): void {
     try{
@@ -132,14 +143,14 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function refreshInstallerCache(): Promise<void> {
+    if(installerCacheBusy)return;
+    installerCacheBusy=true;installerCacheState="loading";
     try {
       const info = await invoke<InstallerCacheInfo>("get_installer_cache_info");
-      installerCacheDirectory = info.directory;
-      installerCacheSize = info.totalSize;
-      installerCacheCount = info.installers.length;
-    } catch {
-      // The cache summary is informational; downloads still work if it cannot be read.
-    }
+      if(!info||typeof info.directory!=="string"||!Array.isArray(info.installers)||!Number.isSafeInteger(info.totalSize)||info.totalSize<0)throw Error(t("settingsPage.cacheUnavailable"));
+      installerCacheDirectory=info.directory;installerCacheSize=info.totalSize;installerCacheCount=info.installers.length;installerCacheState="known";
+    }catch(cause){installerCacheState="unavailable";showSnackbar(messageOf(cause),6000,"error");}
+    finally{installerCacheBusy=false;}
   }
 
 
@@ -628,18 +639,10 @@ import { locale, locales, t } from "#lib/i18n";
     portableBudget=getSettings().portableRollbackBudgetGiB??16;
     try { defaultPortableRoot = await invoke<string>("portable_default_root"); portableSupported = true; } catch { portableSupported = false; }
     updateCheckInterval = normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
-    notifyUpdates=getSetting("plugins.updateChecks.notifications")===true;
-    automaticUpdatesEnabled=getSetting("plugins.automaticUpdates.enabled")===true;
-    prefetchUpdates=getSetting("plugins.updateChecks.prefetch")===true;
     releaseNotesTranslationEnabled = getSetting("plugins.releaseNotes.enabled") === true;
     releaseNotesTranslationLanguage = (getSetting("plugins.releaseNotes.language") as string) || "en";
-    try {
-      startOnLogin = await isEnabled();
-    } catch (cause) {
-      showSnackbar(messageOf(cause), 6000, "error");
-    } finally {
-      ready = true;
-    }
+    await refreshStartOnLogin();
+    ready=true;
   });
 
   async function setBackgroundEnabled(enabled: boolean): Promise<void> {
@@ -664,7 +667,7 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function setStartOnLogin(enabled: boolean): Promise<void> {
-    if(startOnLoginChanging)return;
+    if(startOnLoginChanging||startOnLoginChecking||!startOnLoginKnown)return;
     startOnLoginChanging=true;
     try {
       if (enabled) await enable();
@@ -672,7 +675,7 @@ import { locale, locales, t } from "#lib/i18n";
     } catch (cause) {
       showSnackbar(messageOf(cause), 6000, "error");
     } finally {
-      try{startOnLogin=await isEnabled();}catch(cause){showSnackbar(messageOf(cause),6000,"error");}
+      await refreshStartOnLogin();
       startOnLoginChanging=false;
     }
   }
@@ -813,24 +816,26 @@ import { locale, locales, t } from "#lib/i18n";
           <span class="setting-copy">
             <strong>{t("settingsPage.startOnLogin")}</strong>
             <span>{t("settingsPage.startOnLoginDesc")}</span>
+            {#if !startOnLoginKnown}<span role="status">{t(startOnLoginChecking?"settingsPage.observationLoading":"settingsPage.startOnLoginUnknown")}</span>{/if}
           </span>
           <span class="material-switch">
             <input
               type="checkbox"
               checked={startOnLogin}
-              disabled={!ready || busy || startOnLoginChanging}
-              onchange={(event) => {const enabled=event.currentTarget.checked;void run(()=>setStartOnLogin(enabled));}}
+              disabled={!ready || busy || startOnLoginChanging||startOnLoginChecking||!startOnLoginKnown}
+              onchange={(event) => {const input=event.currentTarget,enabled=input.checked;void run(()=>setStartOnLogin(enabled)).finally(()=>{input.checked=startOnLogin;});}}
             />
             <span class="switch-track"></span>
           </span>
         </label>
+        {#if !startOnLoginKnown}<div class="group-body"><button type="button" class="secondary" disabled={busy||startOnLoginChecking||startOnLoginChanging} onclick={refreshStartOnLogin}>{t("settingsPage.refresh")}</button></div>{/if}
       </section>
       <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="update-checks-heading">
         <h2 id="update-checks-heading">{t("settingsPage.updateChecks")}</h2>
-        <label class="setting-row"><span class="setting-copy"><strong>{t("automation.notify")}</strong><span>{t("automation.notifyHint")}</span></span><input type="checkbox" checked={notifyUpdates} disabled={!ready || busy||notifyPermissionBusy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{try{if(value)await enableNotifyPermission();await setSetting("plugins.updateChecks.notifications",value);}finally{notifyUpdates=getSetting("plugins.updateChecks.notifications")===true;}});}} /></label>
+        <label class="setting-row"><span class="setting-copy"><strong>{t("automation.notify")}</strong><span>{t("automation.notifyHint")}</span></span><input type="checkbox" checked={notifyUpdates} disabled={!ready || busy||notifyPermissionBusy} onchange={e=>{const input=e.currentTarget,value=input.checked;void run(async()=>{if(value)await enableNotifyPermission();await setSetting("plugins.updateChecks.notifications",value);}).finally(()=>{input.checked=notifyUpdates;});}} /></label>
         <p role="status">{t("automation.permission."+notifyPermission)}</p>{#if notifyPermission!=="granted"}<button type="button" class="secondary" disabled={busy||notifyPermissionBusy} onclick={enableNotifyPermission}>{t("automation.requestPermission")}</button>{/if}
-        <label class="setting-row"><span class="setting-copy"><strong>{t("automation.prefetch")}</strong><span>{t("automation.prefetchHint")}</span></span><input type="checkbox" checked={prefetchUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.prefetch",value);prefetchUpdates=value;});}} /></label>
-        <label class="setting-row"><span class="setting-copy"><strong>{t("automatic.title")}</strong><span>{t("automatic.globalHint")}</span></span><input type="checkbox" checked={automaticUpdatesEnabled} disabled={!ready||busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.automaticUpdates.enabled",value);automaticUpdatesEnabled=value;});}} /></label>
+        <label class="setting-row"><span class="setting-copy"><strong>{t("automation.prefetch")}</strong><span>{t("automation.prefetchHint")}</span></span><input type="checkbox" checked={prefetchUpdates} disabled={!ready || busy} onchange={e=>{const input=e.currentTarget,value=input.checked;void run(()=>setSetting("plugins.updateChecks.prefetch",value)).finally(()=>{input.checked=prefetchUpdates;});}} /></label>
+        <label class="setting-row"><span class="setting-copy"><strong>{t("automatic.title")}</strong><span>{t("automatic.globalHint")}</span></span><input type="checkbox" checked={automaticUpdatesEnabled} disabled={!ready||busy} onchange={e=>{const input=e.currentTarget,value=input.checked;void run(()=>setSetting("plugins.automaticUpdates.enabled",value)).finally(()=>{input.checked=automaticUpdatesEnabled;});}} /></label>
         <div class="group-body"><AutomationPolicyEditor config={getSettings().plugins.automaticUpdates} disabled={!ready||busy} onSave={saveGlobalAutomationPolicy}/></div>
         <div class="setting-row">
           <span class="setting-copy"><strong>{t("jobs.osMode")}</strong><span>{t("jobs.osModeHint")}</span>
@@ -993,17 +998,18 @@ import { locale, locales, t } from "#lib/i18n";
         <div class="group-body">
           <p>{t("settingsPage.installerCacheDesc")}</p>
           <p class="installer-cache-summary">
-            {installerCacheCount === 0
+            {installerCacheState!=="known"?t(installerCacheState==="loading"?"settingsPage.observationLoading":"settingsPage.cacheUnavailable"):installerCacheCount === 0
               ? t("settingsPage.installerCacheEmpty")
               : installerCacheCount === 1
                 ? t("settingsPage.installerCacheUsageOne", { size: formatBytes(installerCacheSize) })
                 : t("settingsPage.installerCacheUsageMany", { size: formatBytes(installerCacheSize), count: installerCacheCount })}
           </p>
-          {#if installerCacheDirectory}
+          {#if installerCacheState==="known"&&installerCacheDirectory}
             <p class="installer-cache-path">{installerCacheDirectory}</p>
           {/if}
           <div class="actions">
             <a href="/storage">{t("storage.preview")}</a>
+            <button type="button" class="secondary" disabled={installerCacheBusy} onclick={refreshInstallerCache}>{t("settingsPage.refresh")}</button>
           </div>
         </div>
       </section>

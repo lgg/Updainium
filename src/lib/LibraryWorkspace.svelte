@@ -79,6 +79,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { loadUserPlugins, resolveProvider, isBuiltInProvider } from "#lib/registry";
   import { t } from "#lib/i18n";
   import {formatReleaseDate,releaseTimestamp} from "./releaseDate.ts";
+  import {readLibrarySort,patchLibrarySort,type LibrarySort} from "./librarySort.ts";
   import { appendRepositorySources, removeTrackedSource, saveTrackedSource } from "#lib/settingsModel";
   import {sameSourceUrl,sourceKey} from "#lib/sourceIdentity";
   import { getSettings, getSetting, loadSettings, setSetting, updateSettings, isSettingsFileValid } from "#lib/settings.svelte";
@@ -621,7 +622,9 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   onMount(()=>{const refresh=()=>{if(!document.hidden)observationReviewTime=Date.now();};const timer=setInterval(refresh,30_000);window.addEventListener("focus",refresh);document.addEventListener("visibilitychange",refresh);return()=>{clearInterval(timer);window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh);};});
   const localReviews=$derived(reconcileInventory(localLibrary.entries,observationReviewTime).byId);
   const systemCategoryOptions = $derived(systemCategories(sources,localLibrary.entries,localReviews));
-  let primaryView = $state<"all" | "ignored">(cachedLibraryView?.primaryView??"all");
+  let transientPrimaryView=$state<"all"|"ignored"|undefined>(undefined);
+  let primaryViewRequest=0;
+  const primaryView=$derived(transientPrimaryView??(getSetting("plugins.applicationView")==="ignored"?"ignored":"all"));
   let showViewsMenu = $state(false);
   let showSortMenu = $state(false);
   let filterIntelOnly = $state(cachedLibraryView?.filterIntelOnly??false);
@@ -630,8 +633,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let filterFavorites = $state(cachedLibraryView?.filterFavorites??false);
   let filterRecent = $state(cachedLibraryView?.filterRecent??false);
   let favoriteIds = $state<Set<string>>(new Set());
-  let sortBy: "name" | "author" | "lastUpdated" | "updateStatus" | "pinned" | "favorites" | "provider" = $state("name");
-  let sortDirection = $state<"asc" | "desc">("asc");
+  const sortBy=$derived(readLibrarySort(getSetting("plugins.sort")).sortBy);
+  const sortDirection=$derived(readLibrarySort(getSetting("plugins.sort")).sortDirection);
   let selectionMode = $state(false);
   let selectedAppIds = $state<Set<string>>(new Set());
   let showActionsSheet = $state(false);
@@ -1150,19 +1153,8 @@ const downloadStatusLabel = $derived(
       organization = normalizeOrganization(getSetting("plugins.libraryOrganization"),sources.map(source=>source.id));
       applyReviewedLibraryFilters(reviewedLibraryFilters());
       if (!isSettingsFileValid()) showSnackbar(t("external.invalidCatalog"), 10000, "error");
-      const savedSort = getSetting("plugins.sort") as { sortBy?: string; sortDirection?: string } | undefined;
-      if (savedSort?.sortBy && ["name", "author", "lastUpdated", "updateStatus", "pinned", "favorites", "provider"].includes(savedSort.sortBy)) {
-        sortBy = savedSort.sortBy as typeof sortBy;
-      }
-      if (savedSort?.sortDirection === "asc" || savedSort?.sortDirection === "desc") {
-        sortDirection = savedSort.sortDirection as "asc" | "desc";
-      }
       const savedPinned = getSetting("plugins.pinned");
       appPinned = new Set(normalizePreferenceIds(savedPinned,sources.map(source=>source.id)));
-      const savedView = getSetting("plugins.applicationView");
-      if (!cachedLibraryView && (savedView === "all" || savedView === "ignored")) {
-        primaryView = savedView;
-      }
       const savedFavorites = getSetting("plugins.favorites");
       favoriteIds = new Set(normalizePreferenceIds(savedFavorites,sources.map(source=>source.id)));
       // Legacy localStorage records were not bound to a source route; never execute them.
@@ -1511,7 +1503,6 @@ const downloadStatusLabel = $derived(
     migrationReviewId=null;
     clearFilters(false); closeFilterSheet();
     filter = query;
-    primaryView = "all";
     filterIntelOnly = false;
     filterDiscontinued = false;
     filterCheckFailures = false;
@@ -3617,12 +3608,13 @@ const downloadStatusLabel = $derived(
   }
 
   function setPrimaryView(view: "all" | "ignored"): void {
-    primaryView = view;
-    if (ready) {
-      void setSetting("plugins.applicationView", view).catch((error) => {
-        showSnackbar(t("errors.couldNotSaveViewPreference", { error: messageOf(error) }), 6000, "error");
-      });
-    }
+    if(!ready||!isSettingsFileValid())return;
+    const request=++primaryViewRequest;
+    void setSetting("plugins.applicationView",view).then(()=>{
+      if(!pageDisposed&&request===primaryViewRequest)transientPrimaryView=undefined;
+    }).catch(error=>{
+      if(!pageDisposed)showSnackbar(t("errors.couldNotSaveViewPreference",{error:messageOf(error)}),6000,"error");
+    });
   }
 
   function toggleFavorite(sourceId: string): void {
@@ -3817,8 +3809,9 @@ const downloadStatusLabel = $derived(
     filterNotInstalledOnly = false;
     filterSource = "";
     filterCategory = ""; filterSystemCategory = ""; filterTag = ""; filterIntelOnly=false; filterDiscontinued=false; filterCheckFailures=false; filterFavorites=false; filterRecent=false;
-    filter = ""; primaryView = "all";
-    if(persistView&&ready)void setSetting("plugins.applicationView","all").catch(error=>showSnackbar(messageOf(error),6000,"error"));
+    filter = "";
+    if(persistView)setPrimaryView("all");
+    else{primaryViewRequest++;transientPrimaryView="all";}
   }
 
   const hasActiveFilters = $derived(
@@ -3840,22 +3833,15 @@ const downloadStatusLabel = $derived(
     ),
   );
 
-  function persistSort(): void {
-    if (!ready) return;
-    void setSetting("plugins.sort", { sortBy, sortDirection }).catch((error) => {
-      showSnackbar(t("errors.couldNotSaveSortPreferences", { error: messageOf(error) }), 6000, "error");
+  function persistSort(patch:Partial<LibrarySort>): void {
+    if(!ready||!isSettingsFileValid())return;
+    void updateSettings(current=>({...current,plugins:{...current.plugins,sort:patchLibrarySort(current.plugins.sort,patch)}})).catch(error=>{
+      if(!pageDisposed)showSnackbar(t("errors.couldNotSaveSortPreferences",{error:messageOf(error)}),6000,"error");
     });
   }
 
-  function setSortBy(newSortBy: typeof sortBy): void {
-    sortBy = newSortBy;
-    persistSort();
-  }
-
-  function setSortDirection(newDirection: typeof sortDirection): void {
-    sortDirection = newDirection;
-    persistSort();
-  }
+  function setSortBy(newSortBy: LibrarySort["sortBy"]): void {persistSort({sortBy:newSortBy});}
+  function setSortDirection(newDirection: LibrarySort["sortDirection"]): void {persistSort({sortDirection:newDirection});}
 
   const sortOptions: { value: "name" | "author" | "lastUpdated" | "updateStatus" | "pinned" | "favorites" | "provider"; label: string }[] = [
     { value: "name", label: t("menus.sortByName") },

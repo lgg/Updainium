@@ -621,7 +621,10 @@
     "apiTokenStatusUnknown": "Could not read the saved token status. Retry before changing the credential.",
     "apiTokenCheck": "Check saved token",
     "apiTokenCheckUnknown": "Token verification could not be completed. Its validity is unknown.",
-    "apiTokenCheckValid": "Saved token verified."
+    "apiTokenCheckValid": "Saved token verified.",
+    "observationLoading": "Checking current state…",
+    "startOnLoginUnknown": "Current startup state is unavailable. Refresh before changing it.",
+    "cacheUnavailable": "Installer cache usage could not be determined."
   },
   "status": {
     "upToDate": "Everything is up to date",

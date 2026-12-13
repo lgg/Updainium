@@ -1,5 +1,6 @@
 import { writable } from "svelte/store";
 import {createSubscriber} from "svelte/reactivity";
+import {formatMessage} from "./messageFormat.ts";
 
 export type Locale = string;
 
@@ -139,12 +140,7 @@ export function t(key: string, params?: Record<string, unknown> | Locale): strin
   const active = currentLocale ?? getLocale();
   const dict = dictionaries[active] ?? dictionaries[localeCodes[0] ?? "en"];
   let value = lookup(dict, key) ?? lookup(dictionaries.en ?? {}, key) ?? lookup(dictionaries[localeCodes[0] ?? "en"] ?? {}, key) ?? key;
-  if (variables) {
-    value = value.replace(/\{(\w+)\}/g, (match, name) => {
-      const replacement = variables?.[name];
-      return replacement == null ? match : String(replacement);
-    });
-  }
+  if(variables)value=formatMessage(value,variables,active);
   return value;
 }
 
