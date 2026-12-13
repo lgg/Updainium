@@ -1,6 +1,6 @@
 # External integration API v1
 
-The Windows distribution includes the native console companion **updainium-cli.exe** beside Updainium.exe. Call it by absolute path (e.g. from Flow Launcher) or add its folder to PATH. For a portable copy, keep both executables and the bundled portable marker file (updainium.portable) together. No administrator access, HTTP server or daemon is needed for catalog queries. macOS and Linux release packaging also produces a target-specific CLI ZIP; extract the executable, keep it executable, and set UPDAINIUM_GUI to the actual installed GUI executable for interactive commands if it is not adjacent. The GUI remains the installer and update manager; the CLI also supports explicit native live checks.
+The Windows distribution includes the native console companion **updainium-cli.exe** beside Updainium.exe. Call it by absolute path (e.g. from Flow Launcher) or add its folder to PATH. For a portable copy, keep both executables and the bundled portable marker file (updainium.portable) together. No administrator access, HTTP server or daemon is needed for catalog queries. This fork currently publishes only Windows x64 Portable. For local macOS/Linux source builds, keep the target-specific CLI executable and set UPDAINIUM_GUI to the actual GUI executable if it is not adjacent. The GUI remains the installer and update manager; the CLI also supports explicit native live checks.
 
 ## CLI
 ```powershell
@@ -103,7 +103,7 @@ The CLI reads the existing settings.json, written atomically by the GUI. There i
 
 ## Windows smoke test
 
-1. Build the installer and portable ZIP. Verify the GUI and CLI are both present; run capabilities --json with the GUI closed.
+1. Build the Windows x64 portable ZIP. Verify the GUI and CLI are both present; run capabilities --json with the GUI closed.
 2. Run list/status with no catalog, then add a repository through the CLI; confirm the normal Add form opens and allows selecting Portable ZIP and a custom folder.
 3. Refresh, install manually in the GUI, check list and updates, then close the GUI and repeat read-only queries. Confirm no window opens.
 4. While the GUI is open, minimized and hidden in the tray, send two distinct search/review commands. Confirm one window is restored and commands are processed once in order.
@@ -111,9 +111,9 @@ The CLI reads the existing settings.json, written atomically by the GUI. There i
 6. On an unregistered portable copy, use direct CLI invocation. Inspect protocol-status; register-protocol only if desired. Verify a conflicting handler is left unchanged.
 7. Test a portable update/rollback using the existing UI. Run the Windows integration suite and native/JS unit tests.
 
-The Windows CI and release workflow use the same `scripts/package-windows-portable.ps1` packaging script, with a dedicated Tauri portable configuration. CI verifies the compiled CLI and the exact ZIP contents, including a read-only query from the extracted portable distribution. Build paths explicitly use the Rust target triple; missing artifacts are errors.
+The Windows producer workflow uses `scripts/package-windows-portable.ps1` with a dedicated Tauri portable configuration. Publication reuses the previously verified ZIP without building again. CI verifies the compiled CLI and the exact ZIP contents, including a read-only query from the extracted portable distribution. Build paths explicitly use the Rust target triple; missing artifacts are errors.
 
-Portable ZIPs now include a JSON `updainium.portable` marker containing the build repository URL. The GUI can track its own running portable installation with its compiled version; the CLI sees that entry as a normal tracked application. Updating itself is intentionally download-only while the GUI runs. Quit it completely before replacing the package files and keep `app-data`. The old marker containing only `1` still identifies the CLI's portable data directory, but does not identify a repository for self-tracking.
+Portable ZIPs now include a JSON `updainium.portable` marker containing the build repository URL. The GUI can track its own running portable installation with its compiled version; the CLI sees that entry as a normal tracked application. For eligible verified releases, review self-update in the GUI and restart; the external helper waits for the original process to exit before replacement. Otherwise use the manual download-only route, quit completely before replacing files and keep `app-data`. The old marker containing only `1` still identifies the CLI's portable data directory, but does not identify a repository for self-tracking.
 
 ## Native manager discovery
 

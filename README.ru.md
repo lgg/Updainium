@@ -7,7 +7,7 @@
 
 [Скачать Windows x64 Portable ZIP](https://github.com/lgg/Updainium/releases/latest/download/Updainium_x64_portable.zip) · [SHA256SUMS](https://github.com/lgg/Updainium/releases/latest/download/SHA256SUMS) · [Релизы](https://github.com/lgg/Updainium/releases) · [Windows CI](https://github.com/lgg/Updainium/actions/workflows/audit-candidate.yml)
 
-**Статус:** версия исходного кода — 2.0.2. Ссылки на скачивание ведут на последний опубликованный стабильный релиз, который может отличаться от версии исходников. CI-артефакты не являются опубликованными релизами.
+**Статус:** ветка разработки готовит v2.0.4; релиз ещё не опубликован. Ссылки на скачивание ведут на последний опубликованный стабильный релиз, который может отличаться от версии исходников. CI-артефакты не являются опубликованными релизами.
 
 Updainium — бесплатный менеджер отслеживания и обновления настольных приложений с открытым исходным кодом, основанный на [livrasand/Updainium](https://github.com/livrasand/Updainium). Форк добавляет управляемые portable-установки, нативные менеджеры пакетов, резервные копии, каталоги и интеграцию с внешними лаунчерами.
 
