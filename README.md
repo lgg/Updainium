@@ -9,7 +9,7 @@ Updainium combines optional native package manager tracking, unified search, aut
 
 [![Windows release pipeline](https://github.com/lgg/Updainium/actions/workflows/release-candidate.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/release-candidate.yml)
 
-**Release status:** Source candidate 2.0.2; the current published stable release is v2.0.1 until a new release is verified and published. [Previous successful Windows audit](https://github.com/lgg/Updainium/actions/runs/49057829073).
+**Release status:** This source tree targets 2.0.2. The download links point to the [latest published stable release](https://github.com/lgg/Updainium/releases/latest), which may precede the source version. [Previous successful Windows audit](https://github.com/lgg/Updainium/actions/runs/49057829073).
 
 **Fork builds:** [Download Windows x64 Portable](https://github.com/lgg/Updainium/releases/latest/download/Updainium_x64_portable.zip) · [SHA256SUMS](https://github.com/lgg/Updainium/releases/latest/download/SHA256SUMS) · [Latest release](https://github.com/lgg/Updainium/releases/latest) · [CLI and deep links](docs/external-integration.md) · [Official website source and publication status](docs/website.md). The intended Pages address is https://lgg.github.io/Updainium/; updated publication is verified separately. CI artifacts are temporary test builds, not published releases. Do not mix upstream and fork executables or their portable package markers.
 

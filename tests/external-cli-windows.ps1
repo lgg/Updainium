@@ -18,6 +18,30 @@ try {
     $env:UPDAINIUM_CONFIG_DIR = $dir
     $cap = Read-Cli @('capabilities','--json')
     Assert ($cap.apiVersion -eq 1) 'Incorrect API version'
+    $expectedVersion = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../package.json') -Raw | ConvertFrom-Json).version
+    $version = (& $cli --version | Out-String).Trim()
+    Assert ($LASTEXITCODE -eq 0 -and $version -ceq $expectedVersion -and $cap.appVersion -ceq $expectedVersion) 'CLI version differs from candidate manifests'
+    Assert ($cap.portable -eq $true -and ($cap.portableFormats -join ',') -ceq 'zip,standalone-exe') 'Incorrect Windows portable capability contract'
+    Assert ($cap.liveCheck.command -ceq 'check' -and $cap.liveCheck.installs -eq $false -and ($cap.liveCheck.scopes -join ',') -ceq 'all,favorites,id' -and $cap.automationTick.requiresOwnedScheduler -eq $true) 'Incorrect headless execution capability contract'
+    foreach ($verb in @('managers','history')) { Assert ($cap.readOnly -ccontains $verb) "Missing read-only command: $verb" }
+    foreach ($verb in @('release-history','release-review','queue-review','queue-pause','queue-resume','queue-cancel','queue-skip','migration-review')) { Assert ($cap.interactive -ccontains $verb) "Missing interactive command: $verb" }
+    foreach ($verb in @('queue-pause','queue-resume','queue-cancel','queue-skip')) { Assert ($cap.requiresConfirmation -ccontains $verb) "Missing confirmation policy: $verb" }
+    $managerList = Read-Cli @('managers','--json')
+    Assert ($managerList.managerContractVersion -eq 1 -and @($managerList.managers).Count -gt 0 -and @($managerList.managers | Where-Object { $_.enabled -ne $false }).Count -eq 0) 'Missing or unexpectedly enabled native manager contract'
+    $manager = @($managerList.managers | Where-Object { $_.platformSupported -eq $true }) | Select-Object -First 1
+    Assert ($null -ne $manager) 'No Windows manager contract found'
+    Assert ((Read-Cli @('history','--json')).state -ceq 'missing') 'Missing history not reported'
+    $oldErrorPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $managerResult = & $cli manager-installed $manager.id 2>$null
+        $managerExit = $LASTEXITCODE
+        Assert ($managerExit -eq 4 -and -not (($managerResult | Out-String).Trim())) 'Read-only override admitted a live manager query'
+        foreach ($argsToReject in @(@('queue-pause','--id','app'),@('queue-skip'),@('migration-review','--id','../bad'))) {
+            $null = & $cli @argsToReject 2>$null
+            Assert ($LASTEXITCODE -eq 2) 'Malformed queue or migration command accepted'
+        }
+    } finally { $ErrorActionPreference = $oldErrorPreference }
     Assert ((Read-Cli @('list','--json')).state -eq 'missing') 'Missing catalog not reported'
     $aliasSource = Join-Path $dir 'alias-source.exe'
     [IO.File]::Copy($cli,$aliasSource)
@@ -43,6 +67,8 @@ try {
             launchEnvironment = 'TOKEN=secret-token'
             externalStatus = @{installedVersion='v1';latestVersion='v2';releaseCheckedAt=$now;installedCheckedAt=$now;releaseSucceeded=$true;updateState='update-available'}
         })
+        plugins = @{ nativeManagers = @($manager.id) }
+        operationHistory = @(@{id='event-1';sourceId='test-id';operation='update';outcome='reconciliation-required';at=$now;sourceRef='private.example/secret-token';from='v1';to='v2';errorCode='conflict'})
     } | ConvertTo-Json -Depth 8
     [IO.File]::WriteAllText((Join-Path $dir 'settings.json'),$settings,[Text.UTF8Encoding]::new($false))
     $data = Read-Cli @('updates','--json')
@@ -50,6 +76,17 @@ try {
     $json = ConvertTo-Json $data -Depth 8
     Assert ($json -notmatch 'secret-token|private-folder') 'Private data escaped the whitelist'
     Assert ((Read-Cli @('status','--json')).apps.Count -eq 0) 'Status should contain counts only'
+    $history = Read-Cli @('history','--id','test-id','--json')
+    Assert (@($history.history).Count -eq 1 -and $history.history[0].outcome -ceq 'reconciliation-required') 'Unexpected history projection'
+    Assert ((ConvertTo-Json $history -Depth 8) -notmatch 'secret-token|private-folder') 'Private history data escaped the whitelist'
+    Assert (@((Read-Cli @('history','--id','other','--json')).history).Count -eq 0) 'History ID filter ignored'
+    $oldErrorPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $managerResult = & $cli manager-installed $manager.id 2>$null
+        $managerExit = $LASTEXITCODE
+        Assert ($managerExit -eq 4 -and -not (($managerResult | Out-String).Trim())) 'Imported manager preference granted live query authority'
+    } finally { $ErrorActionPreference = $oldErrorPreference }
     $portable = Join-Path $dir 'portable copy'
     [IO.Directory]::CreateDirectory($portable) | Out-Null
     $portableCli = Join-Path $portable 'updainium-cli.exe'
