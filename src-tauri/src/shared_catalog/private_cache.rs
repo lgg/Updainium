@@ -93,9 +93,9 @@ pub(super) fn revoke_scope(config:&Path,scope:&str)->Result<(),String>{
         let name=entry.file_name();let Some(name)=name.to_str()else{continue;};
         let Some(location)=[".cache",".baseline-a.cache",".baseline-b.cache"].iter().find_map(|suffix|name.strip_suffix(*suffix).filter(|v|hex(v)))else{continue;};
         let record=read_record(&entry.path(),location)?;
-        if record.scope==scope{matched.push(location.to_owned());}
+        if record.scope==scope{matched.push(entry.path());}
     }
-    for location in matched{remove(config,&location)?;}
+    for path in matched{crate::check_regular_file(&path)?;fs::remove_file(path).map_err(|_|"Cannot revoke private catalog cache.")?;}
     #[cfg(unix)]{fs::File::open(&dir).and_then(|f|f.sync_all()).map_err(|_|"Cannot flush private catalog revocation.")?;}
     Ok(())
 }
@@ -114,15 +114,19 @@ fn baseline_slots(dir:&Path,location:&str)->[PathBuf;2]{[dir.join(format!("{loca
 fn read_slot(path:&Path,location:&str)->Result<Option<Stored>,String>{
     match fs::symlink_metadata(path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(None),Err(_)=>Err("Cannot inspect catalog baseline.".into()),Ok(_)=>read_record(path,location).map(Some)}
 }
-pub(super) fn read_baseline(config:&Path,location:&str,scope:&str,expected:&str)->Result<Stored,String>{
+pub(super) fn find_baseline(config:&Path,location:&str,scope:&str,expected:&str)->Result<Option<Stored>,String>{
     if !hex(location)||!hex(scope)||!hex(expected){return Err("Invalid private catalog baseline identity.".into());}
-    let dir=directory(config,false)?.ok_or("Reviewed catalog baseline unavailable; reauthorize the subscription.")?;
+    let Some(dir)=directory(config,false)?else{return Ok(None);};
     for path in baseline_slots(&dir,location){
         if let Some(record)=read_slot(&path,location)?{
-            if record.scope==scope&&revision(&record.body)==expected{return Ok(record);}
+            if record.scope==scope&&revision(&record.body)==expected{return Ok(Some(record));}
         }
     }
-    Err("Reviewed catalog baseline unavailable; reauthorize the subscription.".into())
+    Ok(None)
+}
+#[cfg(test)]
+pub(super) fn read_baseline(config:&Path,location:&str,scope:&str,expected:&str)->Result<Stored,String>{
+    find_baseline(config,location,scope,expected)?.ok_or_else(||"Reviewed catalog baseline unavailable; reauthorize the subscription.".into())
 }
 /// Stage the new snapshot without overwriting the old committed revision.
 /// The settings CAS is the commit point; an interrupted write leaves the old

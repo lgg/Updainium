@@ -16,8 +16,8 @@ pub struct CatalogResponse{body:String,not_modified:bool,stale:bool,warning:Opti
 #[derive(Clone)]
 struct Entry{key:String,location:String,scope:Option<String>,credential:Option<(Location,String)>,body:String,etag:Option<HeaderValue>,modified:Option<HeaderValue>}
 #[derive(Default)]
-struct Cache{entries:VecDeque<Entry>,blocked:HashMap<String,Instant>,pending:Option<(String,Entry)>,pending_generation:Option<u64>,review:Option<PrivateReview>}
-struct PrivateReview{request_id:String,entry:Entry,generation:Option<u64>,expires:Instant}
+struct Cache{entries:VecDeque<Entry>,blocked:HashMap<String,Instant>,pending:Option<(String,Entry)>,pending_generation:Option<u64>,pending_reset:bool,review:Option<PrivateReview>}
+struct PrivateReview{request_id:String,entry:Entry,generation:Option<u64>,reset_baseline:bool,expires:Instant}
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub(crate) struct CatalogCommitReview{request_id:String,baseline:bool}
@@ -209,7 +209,7 @@ pub async fn clear_catalog_credential(app:tauri::AppHandle,state:tauri::State<'_
 }
 async fn fetch_inner(config:&std::path::Path,state:&CatalogFetch,tokens:&crate::github::ApiTokenState,location:Location,expected_scope:Option<String>,mode:&str,allow_offline:bool,request_id:&str)->Result<CatalogResponse,String>{
     let mut cache=state.0.try_lock().map_err(|_|"Another catalog refresh is active.")?;
-    cache.pending=None;cache.review=None;
+    cache.pending=None;cache.review=None;cache.pending_reset=false;
     cache.pending_generation=if mode=="global"&&matches!(&location,Location::Github{..}){Some(tokens.generation()?)}else{None};
     let location_id=match &location{Location::Github{..}=>credential_location(&location)?,Location::Public{url}=>public_url(url)?.to_string()};
     let selected_token=match &location{Location::Github{..}=>match catalog_token(tokens,&location,mode).await{Ok(token)=>Some(token),Err(error)=>{cache.entries.retain(|entry|entry.location!=location_id);private_cache::remove(config,&location_id)?;return Err(error);}},Location::Public{..}=>None};
@@ -239,7 +239,11 @@ async fn fetch_inner(config:&std::path::Path,state:&CatalogFetch,tokens:&crate::
         if !reply.stale{
             if let Some(generation)=cache.pending_generation{tokens.require_generation(generation)?;}
             if let Some(baseline)=subscription_baseline(config,&location_id,scope)?{
-                reply.previous_body=Some(private_cache::read_baseline(config,&location_id,scope,&baseline)?.body);
+                match private_cache::find_baseline(config,&location_id,scope,&baseline)?{
+                    Some(record)=>reply.previous_body=Some(record.body),
+                    None if expected_scope.is_none()=>{reply.previous_body=None;cache.pending_reset=true;},
+                    None=>return Err("Reviewed catalog baseline unavailable; reauthorize the subscription.".into()),
+                }
             }
             reply.review_revision=Some(private_cache::revision(&reply.body));
         }
@@ -336,7 +340,7 @@ pub async fn accept_shared_catalog(app:tauri::AppHandle,state:tauri::State<'_,Ca
     if !cache.pending.as_ref().is_some_and(|(id,_)|id==&request_id){return Err("Catalog preview expired; refresh again.".into());}
     let (_,entry)=cache.pending.take().ok_or("Catalog preview expired.")?;
     if let Some((location,mode))=&entry.credential{
-        let generation=cache.pending_generation;
+        let generation=cache.pending_generation;let reset_baseline=cache.pending_reset;
         if let Some(value)=generation{tokens.require_generation(value)?;}
         let config=app.path().app_config_dir().map_err(|_|"Catalog cache directory unavailable.")?;
         let token=tokio::select!{
@@ -353,7 +357,7 @@ pub async fn accept_shared_catalog(app:tauri::AppHandle,state:tauri::State<'_,Ca
             let _admission=admission;
             guard.check()?;
             private_cache::write(&config,&stored)?;
-            cache.review=Some(PrivateReview{request_id,entry:entry.clone(),generation,expires:Instant::now()+Duration::from_secs(60)});
+            cache.review=Some(PrivateReview{request_id,entry:entry.clone(),generation,reset_baseline,expires:Instant::now()+Duration::from_secs(60)});
             commit_entry(&mut cache,entry);
             Ok(())
         }).await.map_err(|_|"Private catalog cache worker failed.")?;
@@ -415,7 +419,7 @@ impl CatalogCommitGuard{
         if row["baselineRevision"].as_str()!=Some(revision.as_str())||row["catalogId"]!=body["id"]{
             return Err("Private catalog baseline differs from the reviewed snapshot.".into());
         }
-        let old=subscription_baseline(config,&entry.location,scope)?;
+        let old=if review.reset_baseline{None}else{subscription_baseline(config,&entry.location,scope)?};
         let stored=private_cache::Stored{schema:1,location:entry.location.clone(),scope:scope.into(),key:entry.key.clone(),body:entry.body.clone(),etag:None,modified:None};
         private_cache::stage_baseline(config,&stored,old.as_deref())?;
         self.current()?;

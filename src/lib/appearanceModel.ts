@@ -28,7 +28,7 @@ export function normalizeAppearance(value:unknown):PortableAppearance{
     if(!record(value.keymap)||Object.keys(value.keymap).length>256)throw new Error("Invalid portable keymap.");
     const keys:Record<string,string>=Object.create(null);
     for(const [command,binding] of Object.entries(value.keymap)){
-      if(!validShortcutCommand(command)||portableCombo(binding)===undefined)throw new Error("Invalid portable key binding.");
+      if(!validShortcutCommand(command)||typeof binding!=="string"||portableCombo(binding)===undefined)throw new Error("Invalid portable key binding.");
       keys[command]=binding;
     }
     out.keymap=keys;

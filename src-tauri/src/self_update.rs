@@ -522,7 +522,7 @@ mod windows {
             let repo="https://github.com/lgg/Updainium";
             for folder in [&root,&txn.join("old"),&txn.join("new")]{
                 if folder!=&root{fs::create_dir(folder).unwrap();}
-                fs::write(folder.join("updainium.portable"),repo).unwrap();
+                fs::write(folder.join("updainium.portable"),serde_json::to_vec(&serde_json::json!({"schema":1,"sourceUrl":repo})).unwrap()).unwrap();
                 for name in ["updainium.exe","updainium-cli.exe"]{
                     let bytes=if folder.ends_with("new"){b"new".as_slice()}else{b"old".as_slice()};
                     fs::write(folder.join(name),bytes).unwrap();
