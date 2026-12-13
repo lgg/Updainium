@@ -311,6 +311,12 @@ pub(super) fn check_exact(dir:&Path,manager:&str,source:&str,scope:&str,id:&str)
 pub fn query_manual(dir:&Path,id:&str,request:ManagerQuery)->Result<QueryResult,String>{
     query_manual_with_cancel(dir,id,request,&AtomicBool::new(false))
 }
+fn finish_update_enumeration<T>(deadline:Instant,cancel:&AtomicBool,result:T,validate:impl FnOnce()->Result<(),String>)->Result<T,String>{
+    review_budget(deadline,cancel)?;
+    validate()?;
+    review_budget(deadline,cancel)?;
+    Ok(result)
+}
 fn query_manual_with_cancel(dir:&Path,id:&str,request:ManagerQuery,cancel:&AtomicBool)->Result<QueryResult,String>{
     // Never invoked by scheduled library checks or mutation planners.
     let _lease=LEASE.try_lock().map_err(|_|"An external adapter operation is active.")?;
@@ -346,9 +352,7 @@ fn query_manual_with_cancel(dir:&Path,id:&str,request:ManagerQuery,cancel:&Atomi
         },
         _=>return Err("Unsupported external adapter query. No mutation or arbitrary command is permitted.".into())
     }
-    if cancel.load(Ordering::Acquire){return Err("External adapter query cancelled.".into());}
-    same_approval(dir,&row,deadline,cancel)?;
-    Ok(result)
+    finish_update_enumeration(deadline,cancel,result,||same_approval(dir,&row,deadline,cancel))
 }
 #[tauri::command]
 pub async fn package_adapter_preview(app:tauri::AppHandle)->Result<Option<Review>,String>{
@@ -457,6 +461,21 @@ mod tests{
         for (key,bad) in [("installedVersion","0"),("candidateVersion","1"),("candidateVersion","--force"),("state","completed")]{let mut changed=value.clone();changed[key]=bad.into();assert!(candidate(&changed.to_string(),&row).is_err());}
         let mut changed=value;changed["state"]="unknown".into();changed["candidateVersion"]=serde_json::Value::Null;
         assert_eq!(candidate(&changed.to_string(),&row).unwrap(),(None,true));
+    }
+    #[test]fn accumulated_partial_evidence_requires_remaining_approval_budget(){
+        let cancel=AtomicBool::new(false);
+        let work_deadline=Instant::now();
+        let final_deadline=work_deadline+Duration::from_secs(5);
+        assert!(Instant::now()>=work_deadline);
+        let partial=QueryResult{manager:"ext-example".into(),version:None,packages:vec![package(item())],truncated:true};
+        let result=finish_update_enumeration(final_deadline,&cancel,partial,||Ok(())).unwrap();
+        assert!(result.truncated);assert_eq!(result.packages.len(),1);
+        assert!(finish_update_enumeration(final_deadline,&cancel,vec![1],||Err("approval changed".into())).is_err());
+        assert!(finish_update_enumeration(work_deadline,&cancel,vec![1],||panic!("expired approval must not run")).is_err());
+        cancel.store(true,Ordering::Release);
+        assert!(finish_update_enumeration(final_deadline,&cancel,vec![1],||panic!("cancelled approval must not run")).is_err());
+        cancel.store(false,Ordering::Release);
+        assert!(finish_update_enumeration(final_deadline,&cancel,vec![1],||{cancel.store(true,Ordering::Release);Ok(())}).is_err());
     }
     #[test]fn cli_contract_and_review_budget(){
         let _:fn(&Path,&str,ManagerQuery)->Result<QueryResult,String>=query_manual;
