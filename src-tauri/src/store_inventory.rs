@@ -92,8 +92,9 @@ fn read_manifest(path:&Path,remaining:&mut u64)->Result<String,String>{
     *remaining-=len+1;
     let mut data=Vec::new();
     (&file).take(len+1).read_to_end(&mut data).map_err(|_|"Manifest read failed.")?;
-    let after=file.metadata().map_err(|_|"Manifest unavailable.")?;
-    if data.len() as u64!=len||after.len()!=len||before.modified().ok()!=after.modified().ok(){return Err("Manifest changed during reading.".into());}
+    local_directory(path.parent().ok_or("Missing manifest directory.")?)?;
+    validate_file_mount(path)?;
+    if data.len() as u64!=len||!crate::regular_file_unchanged(path,&file,&before){return Err("Manifest changed during reading.".into());}
     String::from_utf8(data).map_err(|_|"Manifest is not UTF-8.".into())
 }
 pub(crate) fn check_payload_file(root:&Path,raw:&str)->Result<(),String>{checked_relative_file(root,raw)}

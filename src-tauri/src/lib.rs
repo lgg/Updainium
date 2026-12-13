@@ -1494,6 +1494,25 @@ fn open_regular_file(path: &Path) -> Result<fs::File, String> {
     Ok(file)
 }
 
+/// Compare the opened regular file with both its original metadata and current
+/// path. Windows handles from open_regular_file deny concurrent writes/deletes.
+fn same_regular_file_metadata(a:&fs::Metadata,b:&fs::Metadata)->bool{
+    if !a.is_file()||!b.is_file()||a.file_type().is_symlink()||b.file_type().is_symlink()||
+        a.len()!=b.len()||a.modified().ok().zip(b.modified().ok()).is_none_or(|(a,b)|a!=b){return false;}
+    #[cfg(unix)]{
+        use std::os::unix::fs::MetadataExt;
+        if a.dev()!=b.dev()||a.ino()!=b.ino()||a.mode()!=b.mode()||a.ctime()!=b.ctime()||a.ctime_nsec()!=b.ctime_nsec(){return false;}
+    }
+    #[cfg(windows)]{
+        use std::os::windows::fs::MetadataExt;
+        if a.file_attributes()&0x400!=0||b.file_attributes()&0x400!=0||a.creation_time()!=b.creation_time()||a.last_write_time()!=b.last_write_time()||a.file_attributes()!=b.file_attributes(){return false;}
+    }
+    true
+}
+fn regular_file_unchanged(path:&Path,file:&fs::File,before:&fs::Metadata)->bool{
+    file.metadata().is_ok_and(|after|same_regular_file_metadata(before,&after))&&
+        fs::symlink_metadata(path).is_ok_and(|current|same_regular_file_metadata(before,&current))
+}
 fn digest_reader(reader: &mut impl Read) -> Result<String, String> {
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 65536];

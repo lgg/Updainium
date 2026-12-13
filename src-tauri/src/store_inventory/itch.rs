@@ -13,6 +13,21 @@ struct Upload{id:u64,#[serde(rename="type")] kind:String}
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
 struct Build{id:u64,upload_id:u64,game_id:u64}
+fn decode_bounded(mut reader:impl Read,remaining:&mut u64,mut interrupted:impl FnMut()->bool)->Result<Vec<u8>,String>{
+    let mut raw=Vec::new();
+    let mut buffer=[0u8;16384];
+    loop{
+        if interrupted(){return Err("Receipt decompression interrupted.".into());}
+        let admitted=(*remaining).min(MAX_DECOMPRESSED+1-raw.len() as u64).min(buffer.len() as u64);
+        if admitted==0{return Err("Receipt decompression byte limit exceeded.".into());}
+        *remaining-=admitted;
+        let n=reader.read(&mut buffer[..admitted as usize]).map_err(|_|"Invalid compressed receipt.")?;
+        *remaining+=admitted-n as u64;
+        if n==0{return Ok(raw);}
+        raw.extend_from_slice(&buffer[..n]);
+        if raw.len() as u64>MAX_DECOMPRESSED{return Err("Receipt decompression byte limit exceeded.".into());}
+    }
+}
 fn receipt(root:&Path,scan:&mut Scan<'_>)->Result<Receipt,String>{
     local_directory(root)?;
     let directory=root.join(".itch");
@@ -20,15 +35,15 @@ fn receipt(root:&Path,scan:&mut Scan<'_>)->Result<Receipt,String>{
     let path=directory.join("receipt.json.gz");
     super::validate_file_mount(&path)?;
     let file=crate::open_regular_file(&path)?;
-    let size=file.metadata().map_err(|_|"Receipt unavailable.")?.len();
+    let before=file.metadata().map_err(|_|"Receipt unavailable.")?;
+    let size=before.len();
     if size==0||size>MAX_RECEIPT_BYTES||size>scan.remaining{return Err("Receipt size limit exceeded.".into());}
     scan.remaining-=size;
-    let decoder=flate2::read::GzDecoder::new(file.take(size));
-    let max=MAX_DECOMPRESSED.min(scan.remaining);
-    let mut raw=Vec::new();
-    decoder.take(max+1).read_to_end(&mut raw).map_err(|_|"Invalid compressed receipt.")?;
-    if raw.len() as u64>max{return Err("Receipt decompression budget exceeded.".into());}
-    scan.remaining-=raw.len() as u64;
+    let decoder=flate2::read::GzDecoder::new((&file).take(size));
+    let cancel=scan.cancel;let deadline=scan.deadline;
+    let raw=decode_bounded(decoder,&mut scan.remaining,||cancel.load(std::sync::atomic::Ordering::Acquire)||std::time::Instant::now()>=deadline)?;
+    local_directory(&directory)?;super::validate_file_mount(&path)?;
+    if !crate::regular_file_unchanged(&path,&file,&before){return Err("Receipt changed during reading.".into());}
     serde_json::from_slice(&raw).map_err(|_|"Invalid itch receipt.".into())
 }
 pub(super) fn candidate(root:&Path,scan:&mut Scan<'_>)->Result<Candidate,String>{
@@ -53,4 +68,24 @@ pub(super) fn candidate(root:&Path,scan:&mut Scan<'_>)->Result<Candidate,String>
         checked_relative_file(root,&file)?;
     }
     Ok(Candidate{product_id:format!("{}:{}",data.game.id,data.upload.id),name:data.game.title,path:root.into(),build})
+}
+
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn decompression_budget_charges_failed_and_excess_streams(){
+        struct Broken{first:bool}
+        impl Read for Broken{fn read(&mut self,out:&mut [u8])->std::io::Result<usize>{if self.first{self.first=false;out[0]=1;Ok(1)}else{Err(std::io::Error::other("broken"))}}}
+        let mut budget=100;
+        assert!(decode_bounded(Broken{first:true},&mut budget,||false).is_err());
+        assert_eq!(budget,0);
+        let mut budget=MAX_DECOMPRESSED+2;
+        assert!(decode_bounded(std::io::repeat(0),&mut budget,||false).is_err());
+        assert_eq!(budget,1);
+        let mut budget=MAX_DECOMPRESSED+1;
+        assert_eq!(decode_bounded(std::io::repeat(0).take(MAX_DECOMPRESSED),&mut budget,||false).unwrap().len() as u64,MAX_DECOMPRESSED);
+        assert_eq!(budget,1);
+        let mut budget=100;
+        assert!(decode_bounded(std::io::repeat(0),&mut budget,||true).is_err());
+        assert_eq!(budget,100);
+    }
 }
