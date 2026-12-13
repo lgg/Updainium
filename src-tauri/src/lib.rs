@@ -473,6 +473,7 @@ pub fn run() {
             package_managers::acknowledge_package_action,
             package_managers::finish_verified_package_action,
             review_direct_uninstall,
+            shared_catalog::handoff_catalog_notification,
             ordinary_process::pending_ordinary_action,
             ordinary_process::acknowledge_ordinary_action,
             distribution_notices::export_distribution_notices,
@@ -1145,7 +1146,8 @@ async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_r
         if restoring_backup==Some(true){package_managers::require_native_idle(&dir)?;}
         external_store::require_revision(&dir,&expected_revision)?;
         if let Some(guard)=&catalog_guard{guard.prepare(&dir,&content)?;}
-        let result=appearance::with_appearance_checked(&dir,appearance,&expected_revision,&content,||external_store::write_settings_checked(&dir,&content,&expected_revision));
+        let commit=||appearance::with_appearance_checked(&dir,appearance,&expected_revision,&content,||external_store::write_settings_checked(&dir,&content,&expected_revision));
+        let result=match &catalog_guard{Some(guard)=>guard.commit(commit),None=>commit()};
         if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}
         result
     })

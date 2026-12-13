@@ -405,6 +405,10 @@ impl CatalogCommitGuard{
         if let Some(generation)=review.generation{self.tokens.require_generation(generation)?;}
         Ok(review)
     }
+    pub(crate) fn commit<T>(&self,commit:impl FnOnce()->Result<T,String>)->Result<T,String>{
+        let review=self.current()?;
+        match review.generation{Some(generation)=>self.tokens.with_generation(generation,commit),None=>commit()}
+    }
     /// Run under the settings CAS and native cache lease. The old baseline
     /// stays intact until settings point to the newly staged exact revision.
     pub(crate) fn prepare(&self,config:&std::path::Path,content:&str)->Result<(),String>{
@@ -426,6 +430,59 @@ impl CatalogCommitGuard{
         Ok(())
     }
 }
+fn notification_count(row:&serde_json::Value,revision:&str,count:u64)->Result<u64,String>{
+    let intent=&row["notificationIntent"];
+    if row["notifyNew"]!=true||intent["state"]!="uncertain"||intent["revision"].as_str()!=Some(revision)||intent["count"].as_u64()!=Some(count)||!(1..=1000).contains(&count)||revision.len()!=64||!revision.bytes().all(|b|b.is_ascii_hexdigit()){
+        return Err("Catalog notification intent changed; review again.".into());
+    }
+    Ok(count)
+}
+#[tauri::command]
+pub(crate) async fn handoff_catalog_notification(app:tauri::AppHandle,location:Location,revision:String,count:u64,review:Option<CatalogCommitReview>)->Result<(),String>{
+    let admission=crate::admit_gui_mutation(&app)?;
+    let guard=match (&location,review){
+        (Location::Github{..},Some(review))=>Some(guard_catalog_commit(&app,review).await?),
+        (Location::Public{..},None)=>None,
+        _=>return Err("Exact catalog authorization required.".into())
+    };
+    tauri::async_runtime::spawn_blocking(move||{
+        use tauri_plugin_notification::NotificationExt;
+        let _admission=admission;
+        let config=app.path().app_config_dir().map_err(|_|"Catalog settings unavailable.")?;
+        let _settings=crate::SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
+        let root=settings_root(&config)?;
+        let deliver=||->Result<(),String>{
+            if app.notification().permission_state().map_err(|_|"Notification permission unavailable.")?!=tauri::plugin::PermissionState::Granted{
+                return Err("Notification permission unavailable.".into());
+            }
+            app.notification().builder().title("Updainium catalogs").body(format!("{count} new catalog entries are available for review.")).show().map_err(|_|"Catalog notification handoff failed.".into())
+        };
+        match (&location,&guard){
+            (Location::Github{..},Some(guard))=>{
+                let review=guard.current()?;
+                let entry=&review.entry;
+                let id=credential_location(&location)?;
+                if entry.location!=id{return Err("Private notification location changed.".into());}
+                let scope=entry.scope.as_deref().ok_or("Private notification scope unavailable.")?;
+                let row=private_subscription(&root,&id,scope)?.ok_or("Private subscription unavailable.")?;
+                let baseline=private_cache::revision(&entry.body);
+                if row["baselineRevision"].as_str()!=Some(baseline.as_str()){return Err("Private notification baseline changed.".into());}
+                notification_count(row,&revision,count)?;
+                guard.commit(deliver)
+            },
+            (Location::Public{url},None)=>{
+                let url=public_url(url)?.to_string();
+                let rows=root["plugins"]["sharedCatalogs"].as_array().filter(|v|v.len()<=16).ok_or("Catalog subscriptions unavailable.")?;
+                let mut matches=rows.iter().filter(|row|matches!(serde_json::from_value::<Location>(row["location"].clone()),Ok(Location::Public{url:raw}) if public_url(&raw).ok().is_some_and(|v|v.as_str()==url)));
+                let row=matches.next().ok_or("Catalog subscription unavailable.")?;
+                if matches.next().is_some(){return Err("Ambiguous catalog subscription.".into());}
+                notification_count(row,&revision,count)?;
+                deliver()
+            },
+            _=>Err("Invalid catalog notification authorization.".into())
+        }
+    }).await.map_err(|_|"Catalog notification worker failed.".to_owned())?
+}
 fn commit_entry(cache:&mut Cache,entry:Entry){
     cache.entries.retain(|old|old.key!=entry.key);cache.entries.push_back(entry);
     while cache.entries.len()>16{cache.entries.pop_front();}
@@ -440,6 +497,16 @@ pub async fn cancel_shared_catalog(state:tauri::State<'_,CatalogFetch>,request_i
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn notification_handoff_requires_exact_durable_intent_and_consent(){
+        let revision="a".repeat(64);
+        let row=serde_json::json!({"notifyNew":true,"notificationIntent":{"state":"uncertain","revision":revision,"count":3}});
+        assert_eq!(super::notification_count(&row,&revision,3).unwrap(),3);
+        assert!(super::notification_count(&row,&revision,4).is_err());
+        let mut denied=row.clone();denied["notifyNew"]=false.into();
+        assert!(super::notification_count(&denied,&revision,3).is_err());
+        denied=row;denied["notificationIntent"]["state"]="pending".into();
+        assert!(super::notification_count(&denied,&revision,3).is_err());
+    }
     #[test]fn catalog_cancel_and_accept_are_bound_to_completed_request(){
         let registry=std::sync::Arc::new(std::sync::Mutex::new(super::CatalogRequests::default()));
         super::cancel_request(&registry,"early").unwrap();

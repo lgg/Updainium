@@ -543,8 +543,16 @@ impl ApiTokenState {
         self.0.lock().map(|state|state.generation).map_err(|_|"GitHub token state is unavailable.".into())
     }
     pub(crate) fn require_generation(&self,generation:u64)->Result<(),String>{
+        self.with_generation(generation,||Ok(()))
+    }
+    // A generation comparison alone is insufficient if revocation can begin
+    // between the comparison and an irreversible settings/notification commit.
+    pub(crate) fn with_generation<T>(&self,generation:u64,commit:impl FnOnce()->Result<T,String>)->Result<T,String>{
         let state=self.0.lock().map_err(|_|"GitHub token state is unavailable.")?;
-        if state.generation!=generation{return Err("GitHub token change was superseded.".into());}Ok(())
+        if state.generation!=generation{return Err("GitHub token change was superseded.".into());}
+        let result=commit();
+        drop(state);
+        result
     }
 }
 

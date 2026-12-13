@@ -1,6 +1,6 @@
 import {invoke} from "@tauri-apps/api/core";
 import {guiShutdown} from "./guiShutdown.ts";
-import {catalogNotificationClaim,deliverCatalogNotification,handoffNotification,nextNotificationIntent,type NotificationIntent} from "./catalogNotifications.ts";
+import {catalogNotificationClaim,handoffNotification,nextNotificationIntent,type NotificationIntent} from "./catalogNotifications.ts";
 import {getSettings,isSettingsFileValid,updateSettings} from "./settings.svelte";
 import {catalogLocation,diffCatalog,localSubscriptions,locationKey,nextRefresh,parseCatalog,MAX_SUBSCRIPTIONS,type Location,type Catalog,type Subscription,type CatalogCredentialRef} from "./sharedCatalog.ts";
 
@@ -64,7 +64,7 @@ export async function changeSubscription(location:Location,change:{paused:boolea
     return {...current,plugins:{...current.plugins,sharedCatalogs:next}};
   });
 }
-type NotificationDelivery={allowed:()=>Promise<boolean>;send:(count:number)=>Promise<void>};
+type NotificationDelivery={allowed:()=>Promise<boolean>};
 const refreshingSubscriptions=new Set<string>();
 export async function refreshSubscription(reviewed:Subscription,requestId:string,valid:()=>boolean=()=>true,notify?:NotificationDelivery):Promise<CatalogPreview>{
   const key=locationKey(reviewed.location);
@@ -127,7 +127,7 @@ async function refreshSubscriptionInner(reviewed:Subscription,requestId:string,v
         if(!valid())throw Error("Catalog notification dispatch requires review.");
         const current=localSubscriptions(getSettings().plugins.sharedCatalogs).find(r=>locationKey(r.location)===key);
         if(!current?.notifyNew||current.credentialScope!==row.credentialScope||JSON.stringify(current.notificationIntent)!==JSON.stringify(claim))throw Error("Catalog notification review changed.");
-        await deliverCatalogNotification(claim,notify.send);
+        await invoke("handoff_catalog_notification",{location:catalogLocation(row.location),revision:claim.revision,count:claim.count,review:row.location.kind==="github"?catalogCommitReview(result,false):undefined});
       },async(claim)=>change(claim,undefined,true));
     }
   }
