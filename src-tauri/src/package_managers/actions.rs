@@ -395,16 +395,16 @@ mod tests{
     #[test]fn conflicting_native_ownership_never_proves_absence(){
         use super::super::query::Package;
         let identity=request().identity;
-        let row=Package{id:identity.id.clone(),version:Some("1.0".into()),source:Some("other".into()),scope:Some(identity.scope.clone()),variant:identity.variant.clone(),channel:None,repository:None};
+        let row=Package{id:identity.id.clone(),version:Some("1.0".into()),source:Some("other".into()),scope:Some(identity.scope.clone()),variant:identity.variant.clone(),channel:None,repository:None,revision:None};
         let result=QueryResult{manager:identity.manager.clone(),version:None,packages:vec![row],truncated:false};
         assert!(observed(&result,&identity).is_err());
         let mut identity=identity;
         identity.manager="scoop".into();identity.id="git".into();identity.source="main".into();identity.variant=None;
-        let row=Package{id:"Git".into(),version:Some("1.0".into()),source:Some("main".into()),scope:Some("machine".into()),variant:None,channel:None,repository:None};
+        let row=Package{id:"Git".into(),version:Some("1.0".into()),source:Some("main".into()),scope:Some("machine".into()),variant:None,channel:None,repository:None,revision:None};
         let result=QueryResult{manager:"scoop".into(),version:None,packages:vec![row],truncated:false};
         assert!(observed(&result,&identity).is_err());
         identity.manager="homebrew".into();identity.id="homebrew/core/git".into();identity.source="formula".into();identity.scope="prefix".into();
-        let row=Package{id:"other/tools/git".into(),version:Some("1.0".into()),source:Some("formula".into()),scope:Some("prefix".into()),variant:None,channel:None,repository:None};
+        let row=Package{id:"other/tools/git".into(),version:Some("1.0".into()),source:Some("formula".into()),scope:Some("prefix".into()),variant:None,channel:None,repository:None,revision:None};
         let result=QueryResult{manager:"homebrew".into(),version:None,packages:vec![row],truncated:false};
         assert!(observed(&result,&identity).is_err());
         let result=QueryResult{packages:vec![],..result};
@@ -412,7 +412,7 @@ mod tests{
     }
     #[test]fn incomplete_same_id_evidence_never_proves_absence(){
         let identity=Identity{manager:"winget".into(),id:"Vendor.App".into(),source:"winget".into(),scope:"user".into(),variant:None};
-        let row=query::Package{id:"vendor.app".into(),version:Some("1".into()),source:Some("winget".into()),scope:None,variant:None,channel:None,repository:None};
+        let row=query::Package{id:"vendor.app".into(),version:Some("1".into()),source:Some("winget".into()),scope:None,variant:None,channel:None,repository:None,revision:None};
         let result=|packages|QueryResult{manager:"winget".into(),version:None,packages,truncated:false};
         assert!(observed(&result(vec![row.clone()]),&identity).is_err());
         let other=query::Package{scope:Some("machine".into()),..row.clone()};
@@ -475,7 +475,7 @@ mod tests{
     }
     #[test]fn exact_observation_cannot_turn_a_matching_unknown_or_partial_row_into_absence(){
         let identity=Identity{manager:"winget".into(),id:"Vendor.App".into(),source:"winget".into(),scope:"user".into(),variant:None};
-        let row=|version:Option<&str>|query::Package{id:identity.id.clone(),version:version.map(str::to_owned),source:Some(identity.source.clone()),scope:Some(identity.scope.clone()),variant:None,channel:None,repository:None};
+        let row=|version:Option<&str>|query::Package{id:identity.id.clone(),version:version.map(str::to_owned),source:Some(identity.source.clone()),scope:Some(identity.scope.clone()),variant:None,channel:None,repository:None,revision:None};
         let inventory=|packages,truncated|QueryResult{manager:identity.manager.clone(),version:None,packages,truncated};
         let missing=inventory(vec![],false);
         for baseline in [inventory(vec![row(None)],false),inventory(vec![row(Some("1"))],true),inventory(vec![row(Some("2\n3"))],false)]{

@@ -96,7 +96,7 @@ pub fn handle_args<R:Runtime>(app:&tauri::AppHandle<R>,args:&[String]){
             let result=parse_uri(uri).and_then(|action|queue.push_origin(action,false));
             let finished=crate::cli_delivery::finish(claim,result.is_ok());
             match result{
-                Ok(id) if matches!(finished,Ok(true))=>{
+                Ok(_) if matches!(finished,Ok(true))=>{
                     drop(queue);let _=app.emit("deep-link://action",());Ok(())
                 }
                 Ok(id)=>{

@@ -1,6 +1,6 @@
 <script lang="ts">
-  import {retainVisibleSelection} from "$lib/visibleSelection";
-  import {publishCenter,clearCenter,type CenterControl} from "#lib/operationCenter.svelte";
+  import {retainVisibleSelection} from "#lib/visibleSelection";
+  import {publishCenter,clearCenter,type CenterControl} from "#lib/operationCenter.svelte.ts";
   import {transferPercent,transferFor} from "#lib/transferPresentation";
   import type {DownloadProgress} from "#lib/downloadFlow";
   import {editorReviewKey,reviewIsCurrent,editedIgnoreDeadline,editorCapabilities,type EditorMode} from "#lib/editorIntegrity";
@@ -151,9 +151,9 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let sourceInstallerDirectory=$state("");
   let sourceTrackingOnly=$state(false);
   let sourceLinkRequired=$state(false);
+  let sourcePortable = $state(false);
   const editorMode=$derived<EditorMode>(sourcePortable?"managed":sourceTrackingOnly?"tracking":sourceLinkRequired?"link":"installer");
   const editorFeatures=$derived(editorCapabilities(editorMode,platform?.os));
-  let sourcePortable = $state(false);
   let sourcePortableDirectory = $state("");
   let sourcePortableExecutable = $state("");
   type PortableState = { version: string | null; executable: string | null; rollback: boolean; snapshots?: {id:string;version:string}[]; isSelf?: boolean; cleanupPending?:number };
@@ -921,7 +921,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
           }catch(error){showSnackbar(messageOf(error),6000,"error");}
         }
       }
-      const next=new URL(url);next.searchParams.delete("reviewApp");next.searchParams.delete("reviewObservation");
+      const next=new URL(url.href);next.searchParams.delete("reviewApp");next.searchParams.delete("reviewObservation");
       replaceState(next,routePage.state);
     });
   });

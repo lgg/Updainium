@@ -12,8 +12,8 @@ fn directory(config:&Path,create:bool)->Result<Option<PathBuf>,String>{
     let dir=config.join("private-catalog-cache");
     if !dir.exists(){
         if !create{return Ok(None);}
-        let mut builder=fs::DirBuilder::new();
-        #[cfg(unix)]{use std::os::unix::fs::DirBuilderExt;builder.mode(0o700);}
+        let builder=fs::DirBuilder::new();
+        #[cfg(unix)] let builder={use std::os::unix::fs::DirBuilderExt;let mut builder=builder;builder.mode(0o700);builder};
         match builder.create(&dir){Ok(())=>(),Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>(),Err(_)=>return Err("Cannot create protected catalog cache.".into())}
     }
     crate::cache_permissions::validate_directory(&dir)?;

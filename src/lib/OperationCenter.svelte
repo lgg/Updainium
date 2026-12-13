@@ -2,7 +2,7 @@
  import {goto} from "$app/navigation";
  import {page} from "$app/state";
  import {tick} from "svelte";
- import {getCenter,type CenterControl} from "./operationCenter.svelte";
+ import {getCenter,type CenterControl} from "./operationCenter.svelte.ts";
  import {transferPercent} from "./transferPresentation";
  import {getSettings} from "./settings.svelte";
  import {normalizeHistory,historySource,directInstallationBinding,type HistoryEntry} from "./operationHistory";
@@ -35,14 +35,18 @@
  }
  const phaseKey=(phase:string|undefined)=>phase==="closing"?"detail.downloadStatusClosing":phase==="verifying"?"detail.downloadStatusVerifying":phase==="installing"?"portable.installing":phase==="opening"?"detail.downloadStatusOpening":"detail.downloadStatusDownloadingIndefinite";
  const label=(action:CenterControl)=>action==="pause"?"actions.pause":action==="resume"?"actions.resume":action==="cancel"?"actions.cancel":action==="pause-queue"?"updateAll.queuePause":action==="resume-queue"?"updateAll.queueResume":"actions.cancel";
+ function handleEscape(event:KeyboardEvent){
+   if(opened&&event.key==="Escape"&&event.target instanceof Node&&(panel?.contains(event.target)||trigger?.contains(event.target))){event.preventDefault();close();}
+ }
 </script>
+<svelte:window onkeydown={handleEscape}/>
 <div class="operations-bar">
  <button class="trigger" type="button" bind:this={trigger} onclick={toggle} aria-expanded={opened} aria-controls={opened?"global-download-panel":undefined}>
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
   {t("operationCenter.title")}{#if active}<span class="active-count">{active.queue?Math.max(0,active.queue.total-active.queue.done):1}</span>{#if percent!==null}<small>{percent}%</small>{/if}{/if}
  </button>
  {#if opened}
-  <section id="global-download-panel" class="panel" bind:this={panel} tabindex="-1" aria-label={t("operationCenter.title")} onkeydown={event=>{if(event.key==="Escape"){event.preventDefault();close();}}}>
+  <section id="global-download-panel" class="panel" bind:this={panel} tabindex="-1" aria-label={t("operationCenter.title")}>
    <header><strong>{t("operationCenter.title")}</strong><button type="button" onclick={close} aria-label={t("actions.close")}>×</button></header>
    {#if active}
     <article><strong>{active.name||t("updateAll.updatingAll")}</strong>

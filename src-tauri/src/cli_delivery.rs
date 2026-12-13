@@ -13,8 +13,8 @@ fn dir(config:&Path,create:bool)->Result<PathBuf,String>{
     let path=config.join("cli-delivery");
     if create{
         fs::create_dir_all(config).map_err(|_|"Cannot create CLI delivery configuration.")?;
-        let mut builder=fs::DirBuilder::new();
-        #[cfg(unix)]{use std::os::unix::fs::DirBuilderExt;builder.mode(0o700);}
+        let builder=fs::DirBuilder::new();
+        #[cfg(unix)] let builder={use std::os::unix::fs::DirBuilderExt;let mut builder=builder;builder.mode(0o700);builder};
         match builder.create(&path){Ok(())=>(),Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>(),Err(_)=>return Err("Cannot create CLI delivery directory.".into())}
     }
     crate::cache_permissions::validate_directory(&path)?;
@@ -189,8 +189,8 @@ mod tests{
         let mut row=read(&request.path,request.id()).unwrap();
         row.created=crate::external_store::now_ms()-LIFETIME-1;row.status="claimed".into();
         replace(&request.path,&row).unwrap();
-        let claim=Claim{path:request.path.clone(),row:row.clone()};
-        assert!(!finish(claim,true).unwrap());
+        let expired_claim=Claim{path:request.path.clone(),row:row.clone()};
+        assert!(!finish(expired_claim,true).unwrap());
         assert_eq!(read(&request.path,request.id()).unwrap().status,"rejected");
         let next=begin_at(&folder,uri).unwrap();
         let claimed=claim(&config,next.id(),uri).unwrap();

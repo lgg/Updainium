@@ -8,7 +8,7 @@ export { satisfiesEngine } from "./pluginContract.ts";
 import { isMac, registerKeybinding } from "./keymap";
 import type { Provider } from "./providers/types";
 import { registerProvider, isProvider, resetProviders } from "./providers/registry.ts";
-export { registerProvider, resolveProvider } from "./providers/registry.ts";
+export { registerProvider, resolveProvider, isBuiltInProvider } from "./providers/registry.ts";
 
 export type PluginManifest = {
   id: string;

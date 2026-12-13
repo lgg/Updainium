@@ -211,7 +211,7 @@ async fn fetch_one(cache: &PageCache, client: &Client, url: Url, credential: Opt
     let budget = rate_key(&url,token,search);
     if !private {
         let state=cache.0.lock().await;
-        if let Some((_,entry))=state.pages.iter().find(|(old,_)|old==&key&&entry.time.elapsed()<TTL){
+        if let Some((_,entry))=state.pages.iter().find(|(old,entry)|old==&key&&entry.time.elapsed()<TTL){
             let mut page=entry.page.clone();page.cached=true;return Ok(page);
         }
     }
