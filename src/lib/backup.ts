@@ -1,5 +1,6 @@
 import {ignoreTimestamp} from "./ignorePolicy.ts";
 import {backupRepositoryUrl,mergeBackupProvenance} from "./backupInput.ts";
+import {sharedGistReference} from "./gistReference.ts";
 import {portableSubscriptions,localSubscriptions} from "./sharedCatalog.ts";
 import {reviewOnlyEntry} from "./automaticConsent.ts";
 import {validSourceId} from "./sourceId.ts";
@@ -20,18 +21,10 @@ export const maxBackupBytes = 5 * 1024 * 1024;
 export const maxBackupSources = 1000;
 
 export function parseGistId(input: string): string {
-  let id = input.trim();
-  if (id.startsWith("https://")) {
-    const url = new URL(id);
-    if (url.hostname !== "gist.github.com" || url.username || url.password || url.port) {
-      throw new Error(t("backup.enterGistUrlOrId"));
-    }
-    const parts = url.pathname.split("/").filter(Boolean);
-    id = parts.length === 1 ? parts[0] : parts[1];
-    if (parts.length > 3) throw new Error(t("backup.invalidGistUrl"));
-  }
-  if (!/^[a-f0-9]{1,64}$/i.test(id)) throw new Error(t("backup.enterValidGistUrlOrId"));
-  return id;
+  const result=sharedGistReference(input);
+  if("id" in result)return result.id;
+  if(result.error==="revision")throw new Error(t("backup.gistRevisionRequiresReview"));
+  throw new Error(t(result.error==="url"?"backup.enterGistUrlOrId":"backup.enterValidGistUrlOrId"));
 }
 
 export type BackupSource = {

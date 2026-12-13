@@ -902,6 +902,7 @@
     "enterGistUrlOrId": "Enter a gist.github.com URL or a gist ID.",
     "invalidGistUrl": "Invalid gist URL.",
     "enterValidGistUrlOrId": "Enter a valid GitHub gist URL or ID.",
+    "gistRevisionRequiresReview": "This link points to a historical revision. Use the Gist revision history to restore that version, or enter the latest Gist URL.",
     "exceedsLimit": "Backup exceeds the 5 MB limit.",
     "notSupportedBackup": "This is not a supported Updainium backup (versions 1 and 2).",
     "tooManyApps": "The backup contains more than {max} apps.",

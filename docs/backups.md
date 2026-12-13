@@ -130,3 +130,6 @@ New JSON exports are published exclusively: if another process creates the selec
 
 
 A merge preserves existing local installation routes and release credentials. If the matching incoming backup explicitly marks the source as originating in a private catalog, that provenance is retained (and cannot be cleared by a public backup), so later public export and automatic Gist consent checks remain conservative. Portable repository URLs must fit the native 4,096-byte identity limit and cannot contain control characters or surrounding whitespace.
+
+
+Shared Gist imports read the latest revision. A URL pinned to a historical revision is rejected rather than silently restoring current content; use the signed-in revision history to preview and restore an older revision. The portable sync hash treats derived GitHub repository labels with or without the generated hostname prefix as the same repository label, while preserving custom display labels. Existing baselines using the old derived-label projection can require a fresh no-write comparison or manual review.

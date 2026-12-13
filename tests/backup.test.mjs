@@ -378,3 +378,9 @@ test("merge retains private catalog provenance without rebinding matching local 
  const plain=parseBackup(JSON.stringify(raw));
  assert.equal(restoreSources(plain,merged,"merge")[0].privateCatalogOrigin,true);
 });
+
+test("shared Gist import refuses historical revision links instead of silently importing latest",()=>{
+ const rev="a".repeat(40);
+ for(const input of ["https://gist.github.com/alice/abc123/"+rev,"https://gist.github.com/alice/abc123/anything","https://gist.github.com/alice//abc123","https://gist.github.com/alice/../abc123","https://gist.github.com/alice/abc123?revision="+rev])assert.throws(()=>parseGistId(input));
+ assert.equal(parseGistId("https://gist.github.com/alice/abc123/#file-updainium-settings-json"),"abc123");
+});

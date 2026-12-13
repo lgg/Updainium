@@ -29,3 +29,9 @@ test("equivalent GitHub repository spelling does not cause a sync conflict but c
   assert.notEqual(base,await backupHash(make("My app","https://github.com/owner/app")));
   assert.notEqual(base,await backupHash(make("owner/app","https://github.com/owner/app","github")));
 });
+
+test("derived hostname-prefixed GitHub labels do not change the portable hash",async()=>{
+ const make=repo=>JSON.stringify(createBackup({sources:[{id:"a",repo,url:"https://github.com/Owner/App/"}],backgroundEnabled:false}));
+ assert.equal(await backupHash(make("Owner/App")),await backupHash(make("github.com/Owner/App/")));
+ assert.notEqual(await backupHash(make("Owner/App")),await backupHash(make("github.com/Owner/Other")));
+});
