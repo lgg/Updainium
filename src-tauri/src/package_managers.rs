@@ -9,6 +9,7 @@ pub(crate) fn rpm_removal_protected(name:&str)->bool{adapters::rpm_protected(nam
 mod actions;
 mod journal;
 pub mod extension;
+pub mod manual;
 pub(crate) use journal::PendingReview;
 pub(crate) fn require_native_idle(directory:&Path)->Result<(),String>{journal::require_idle(directory)}
 pub(crate) fn native_action_active()->bool{actions::ACTION.try_lock().is_err()}

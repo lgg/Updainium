@@ -216,7 +216,7 @@ pub fn parse_uri(raw: &str) -> Result<Action, String> {
 pub enum CheckScope { All, Id(String), Favorites }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Cli { Help, Version, Capabilities, Read(&'static str), History(Option<String>), LocalInventory, Check(CheckScope), AutomationTick, Managers, ManagerVersion(String), ManagerInstalled(String), ManagerUpdates(String), ManagerSearch(String,String), ManagerResolve(String,String,String), ProtocolStatus, RegisterProtocol, Interactive(Action) }
+pub enum Cli { Help, Version, Capabilities, Read(&'static str), History(Option<String>), LocalInventory, Check(CheckScope), AutomationTick, Managers, ManagerVersion(String), ManagerInstalled(String), ManagerUpdates(String), ManagerSearch(String,String), ManagerSearchMany(Vec<String>,String), ManagerCheckUpdate(crate::package_managers::manual::UpdateRequest), ManagerResolve(String,String,String), ProtocolStatus, RegisterProtocol, Interactive(Action) }
 
 pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
     let verb = args.first().map(String::as_str).unwrap_or("--help");
@@ -257,6 +257,8 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
         "manager-updates" if rest.len()==1 && valid_id(&rest[0]) => Ok(Cli::ManagerUpdates(rest[0].clone())),
         "manager-resolve" if rest.len()==3 && valid_id(&rest[0]) => Ok(Cli::ManagerResolve(rest[0].clone(),rest[1].clone(),rest[2].clone())),
         "manager-search" if rest.len()==2 && valid_id(&rest[0]) => Ok(Cli::ManagerSearch(rest[0].clone(),rest[1].clone())),
+        "manager-search-many"|"package-search-many" => {let (managers,term)=crate::package_managers::manual::parse_search(rest)?;Ok(Cli::ManagerSearchMany(managers,term))},
+        "manager-check-update"|"package-update" => Ok(Cli::ManagerCheckUpdate(crate::package_managers::manual::parse_update(rest)?)),
         "protocol-status" if rest.is_empty() || rest == ["--json"] => Ok(Cli::ProtocolStatus),
         "register-protocol" if rest.is_empty() => Ok(Cli::RegisterProtocol),
         "open" | "library" | "settings" | "queue-review" | "queue-pause" | "queue-resume" | "queue-cancel" if rest.is_empty() =>
@@ -293,6 +295,14 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_query_names_dispatch_to_same_manual_contract(){
+        let parse=|args:&[&str]|parse_cli(&args.iter().map(|s|s.to_string()).collect::<Vec<_>>());
+        assert_eq!(parse(&["manager-search-many","winget,scoop","curl"]).unwrap(),parse(&["package-search-many","winget,scoop","curl","--json"]).unwrap());
+        assert_eq!(parse(&["manager-check-update","ext-test","source","user","app"]).unwrap(),parse(&["package-update","ext-test","source","user","app","--json"]).unwrap());
+        assert!(parse(&["package-search-many","winget,winget","curl"]).is_err());
+        assert!(parse(&["package-update","ext-test","source","user","app","--force"]).is_err());
+    }
     #[test]
     fn source_ids_match_shared_contract(){
         let cases:Vec<(String,bool)>=serde_json::from_str(include_str!("../../tests/fixtures/source-ids.json")).unwrap();

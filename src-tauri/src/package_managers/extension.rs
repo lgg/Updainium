@@ -51,6 +51,7 @@ pub fn valid_id(id:&str)->bool{
     id.strip_prefix("ext-").is_some_and(|s|!s.is_empty()&&s.len()<=48&&s.as_bytes()[0].is_ascii_lowercase()&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-'))
 }
 fn valid_fingerprint(value:&str)->bool{value.len()==64&&value.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))}
+pub(super) fn valid_exact_fields(source:&str,scope:&str,id:&str)->bool{[source,scope,id].iter().all(|v|valid_label(v))}
 fn valid_label(value:&str)->bool{
     !value.is_empty()&&value.len()<=256&&value.as_bytes()[0].is_ascii_alphanumeric()&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+@:-".contains(&b))&&
         crate::external_store::public_version(value,true,false)
@@ -307,6 +308,26 @@ impl Drop for Active{
             if slot.as_ref().is_some_and(|query|Arc::ptr_eq(&query.flag,&self.flag)){*slot=None;}
         }
     }
+}
+/// Exact, manual-only update observation, using the same approval lease and protocol.
+pub(super) fn check_exact(dir:&Path,manager:&str,source:&str,scope:&str,id:&str)->Result<(super::NativePackageObservation,super::NativePackageObservation,bool),String>{
+    if !valid_id(manager)||!valid_exact_fields(source,scope,id){return Err("Invalid external package identity.".into());}
+    let _lease=LEASE.try_lock().map_err(|_|"An external adapter operation is active.")?;
+    let cancel=AtomicBool::new(false);
+    let deadline=Instant::now()+Duration::from_secs(30);
+    let (row,_binary)=approved(dir,manager,deadline,&cancel)?;
+    if !row.manifest.update_check{return Err("External adapter does not support update queries.".into());}
+    let items=parse_items(&execute(dir,&row,"inventory",&[],deadline,&cancel)?,manager,MAX_ROWS)?;
+    let identity=Identity{manager:manager.into(),source:source.into(),scope:scope.into(),id:id.into()};
+    let result=if let Some(installed)=items.into_iter().find(|item|item.identity==identity){
+        let proof=execute(dir,&row,"check-update",&[source,scope,id],deadline,&cancel)?;
+        let (version,unknown)=candidate(&proof,&installed)?;
+        (super::NativePackageObservation{version:Some(installed.version),revision:None},super::NativePackageObservation{version,revision:None},unknown)
+    }else{
+        (super::NativePackageObservation::default(),super::NativePackageObservation::default(),false)
+    };
+    same_approval(dir,&row,deadline,&cancel)?;
+    Ok(result)
 }
 /// CLI entry point uses the same manual-only protocol; GUI calls carry a cancellation token.
 pub fn query_manual(dir:&Path,id:&str,request:ManagerQuery)->Result<QueryResult,String>{

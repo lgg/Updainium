@@ -159,3 +159,8 @@ The technical history reconciliation includes the exact legacy tip and old Pages
 - `05ecc361c5fb09713eb1474563b9f23d845308e6` — ci: prevent hosted runner use on legacy development branch [skip ci]
 - `364510410c634cbbd92f9491ce84ca80ef8d0d6a` — ci: prevent hosted runner use on legacy development branch [skip ci]
 - `cf72ae3cafcc9012938e7e89fec4e4a9720c8ce6` — ci: prevent hosted runner use on legacy development branch [skip ci]
+
+
+## Follow-up exact CLI gaps
+
+The legacy CLI also exposed `package-search-many` and `package-update` for untracked package identities. Single-manager search and catalog-bound checks do not fully replace these. The follow-up candidate restores these capabilities through the current shared identity, native evidence and approved external-adapter contracts; it does not restore legacy mutation code. Completion remains subject to candidate verification and release. Other semantic and manual acceptance remains tracked in #18 and #24.
