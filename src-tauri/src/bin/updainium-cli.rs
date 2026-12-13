@@ -130,10 +130,15 @@ fn live_manager_directory()->Result<PathBuf,String>{
     }
     external_store::config_dir()
 }
-fn manager_query(manager:&str,request:package_managers::ManagerQuery)->Result<(),String>{
-    let result=package_managers::manual::query_one(&live_manager_directory()?,manager,request)?;
-    println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"result":result}));
-    Ok(())
+fn manager_query_result(result:package_managers::QueryResult)->(u8,serde_json::Value){
+    let code=if result.truncated{5}else{0};
+    (code,serde_json::json!({"apiVersion":external::API_VERSION,"result":result}))
+}
+fn manager_query(manager:&str,request:package_managers::ManagerQuery)->ExitCode{
+    match live_manager_directory().and_then(|directory|package_managers::manual::query_one(&directory,manager,request)){
+        Ok(result)=>{let (code,data)=manager_query_result(result);println!("{data}");ExitCode::from(code)}
+        Err(error)=>{eprintln!("{error}");ExitCode::from(4)}
+    }
 }
 
 fn main() -> ExitCode {
@@ -166,11 +171,11 @@ fn main() -> ExitCode {
                 Err(error)=>{eprintln!("{error}");return ExitCode::from(4);}
             }
         },
-        Cli::ManagerVersion(manager) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Version) {eprintln!("{error}");return ExitCode::from(4);},
-        Cli::ManagerInstalled(manager) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Installed) {eprintln!("{error}");return ExitCode::from(4);},
-        Cli::ManagerUpdates(manager) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Updates) {eprintln!("{error}");return ExitCode::from(4);},
-        Cli::ManagerResolve(manager,source,id) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Resolve{id,source}) {eprintln!("{error}");return ExitCode::from(4);},
-        Cli::ManagerSearch(manager,query) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Search{query}) {eprintln!("{error}");return ExitCode::from(4);},
+        Cli::ManagerVersion(manager) => return manager_query(&manager,package_managers::ManagerQuery::Version),
+        Cli::ManagerInstalled(manager) => return manager_query(&manager,package_managers::ManagerQuery::Installed),
+        Cli::ManagerUpdates(manager) => return manager_query(&manager,package_managers::ManagerQuery::Updates),
+        Cli::ManagerResolve(manager,source,id) => return manager_query(&manager,package_managers::ManagerQuery::Resolve{id,source}),
+        Cli::ManagerSearch(manager,query) => return manager_query(&manager,package_managers::ManagerQuery::Search{query}),
         Cli::ManagerSearchMany(managers,term) => {
             match live_manager_directory().and_then(|directory|package_managers::manual::search_many(&directory,&managers,&term)){
                 Ok(results)=>{let partial=results.iter().any(|row|row.incomplete());println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"state":if partial{"partial"}else{"ok"},"results":results}));if partial{return ExitCode::from(5);}},
@@ -222,4 +227,23 @@ fn main() -> ExitCode {
         },
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod manager_query_exit_tests {
+    use super::*;
+    #[test]
+    fn complete_and_truncated_results_keep_the_same_json_contract(){
+        for manager in ["winget","ext-fixture"] {
+            for truncated in [false,true] {
+                let result=package_managers::QueryResult{manager:manager.into(),version:None,packages:vec![],truncated};
+                let (code,data)=manager_query_result(result);
+                assert_eq!(code,if truncated{5}else{0});
+                assert_eq!(data["apiVersion"],external::API_VERSION);
+                assert_eq!(data["result"]["manager"],manager);
+                assert_eq!(data["result"]["truncated"],truncated);
+                assert_eq!(data["result"]["packages"],serde_json::json!([]));
+            }
+        }
+    }
 }
