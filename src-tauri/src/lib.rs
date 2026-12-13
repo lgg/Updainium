@@ -472,6 +472,7 @@ pub fn run() {
             package_managers::pending_package_action,
             package_managers::acknowledge_package_action,
             package_managers::finish_verified_package_action,
+            review_direct_uninstall,
             ordinary_process::pending_ordinary_action,
             ordinary_process::acknowledge_ordinary_action,
             distribution_notices::export_distribution_notices,
@@ -1384,8 +1385,25 @@ pub(crate) fn validate_identifier(identifier: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn current_direct_review(config:&Path,source_id:&str,source_url:&str,identifier:&str,version:&str)->Result<(),String>{
+    let raw=external_store::read_settings(config)?.ok_or("Catalog unavailable.")?;
+    let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+    tracked_authority::reviewed_direct_uninstall(&root,source_id,source_url,identifier,version)
+}
 #[tauri::command]
-async fn uninstall_app(app:tauri::AppHandle,identifier:String,source_id:String,source_url:String,expected_version:String)->Result<(),String>{
+async fn review_direct_uninstall(app:tauri::AppHandle,identifier:String,source_id:String,source_url:String,expected_version:String)->Result<String,String>{
+    validate_identifier(&identifier)?;
+    let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+    native_observation_workers().run(Duration::from_secs(45),move||{
+        package_managers::require_native_idle(&config)?;
+        current_direct_review(&config,&source_id,&source_url,&identifier,&expected_version)?;
+        let (_,_,review)=uninstall_app_plan(&identifier,&expected_version)?;
+        current_direct_review(&config,&source_id,&source_url,&identifier,&expected_version)?;
+        Ok(review)
+    }).await
+}
+#[tauri::command]
+async fn uninstall_app(app:tauri::AppHandle,identifier:String,source_id:String,source_url:String,expected_version:String,review_fingerprint:String)->Result<(),String>{
     validate_identifier(&identifier)?;
     let cancelled=Arc::new(AtomicBool::new(false));
     let _cancel_on_drop=request_registry::CancelOnDrop(cancelled.clone());
@@ -1395,12 +1413,14 @@ async fn uninstall_app(app:tauri::AppHandle,identifier:String,source_id:String,s
         let transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
         let _operation=ordinary_process::admit()?;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-        let settings=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
         package_managers::require_native_idle(&config)?;
-        let raw=external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
-        let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
-        tracked_authority::reviewed_direct_uninstall(&root,&source_id,&source_url,&identifier,&expected_version)?;
-        let (command,msi)=uninstall_app_plan(&identifier,&expected_version)?;
+        current_direct_review(&config,&source_id,&source_url,&identifier,&expected_version)?;
+        let (command,msi,observed)=uninstall_app_plan(&identifier,&expected_version)?;
+        tracked_authority::require_review_fingerprint(&observed,&review_fingerprint)?;
+        // Expensive native observation is outside the catalog transaction. The
+        // actual catalog binding and durable launch intent are checked together.
+        let settings=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
+        current_direct_review(&config,&source_id,&source_url,&identifier,&expected_version)?;
         let owned=ordinary_process::spawn(&config,&source_id,"uninstall",&expected_version,command,&cancelled)?;
         drop(settings);
         // Uninstallers do not consume the installer cache. The durable journal
@@ -1426,7 +1446,7 @@ async fn uninstall_app(app:tauri::AppHandle,identifier:String,source_id:String,s
         Err(_)=>Err("Uninstall observation timed out. The original process, if started, remains supervised. Review Downloads and operations before retrying.".into())
     }
 }
-fn uninstall_app_plan(identifier:&str,expected_version:&str)->Result<(Command,bool),String>{
+fn uninstall_app_plan(identifier:&str,expected_version:&str)->Result<(Command,bool,String),String>{
     #[cfg(target_os="macos")] {return direct_macos::uninstall_plan(identifier,expected_version);}
     #[cfg(windows)] {return direct_windows::uninstall_plan(identifier,expected_version);}
     #[cfg(target_os="linux")] {return direct_linux::uninstall_plan(identifier,expected_version);}

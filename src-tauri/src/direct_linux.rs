@@ -132,7 +132,7 @@ fn ensure_removable(installed:&Installed)->Result<(),String>{
     }
     Ok(())
 }
-pub(crate) fn uninstall_plan(id:&str,expected_version:&str)->Result<(Command,bool),String>{
+pub(crate) fn uninstall_plan(id:&str,expected_version:&str)->Result<(Command,bool,String),String>{
     let deadline=Instant::now()+Duration::from_secs(30);
     let installed=observe(id,false,deadline)?.ok_or("No exact installed native package found.")?;
     crate::tracked_authority::require_reviewed_version(&installed.version,expected_version)?;
@@ -144,10 +144,15 @@ pub(crate) fn uninstall_plan(id:&str,expected_version:&str)->Result<(Command,boo
     let elevate=executable(&["/usr/bin/pkexec","/bin/pkexec"]).ok_or("Native authorization is unavailable; use your package manager.")?;
     if observe(id,false,deadline)?.as_ref()!=Some(&installed){return Err("Installed package identity changed before removal.".into());}
     // Native dpkg/rpm removal refuses dependency violations; do not ask APT to remove unrelated packages.
+    let tool=std::fs::canonicalize(tool).map_err(|e|e.to_string())?;
+    let elevate=std::fs::canonicalize(elevate).map_err(|e|e.to_string())?;
+    let fingerprint=crate::tracked_authority::review_fingerprint(&serde_json::json!([
+        "linux",id,match installed.manager{Manager::Debian=>"dpkg",Manager::Rpm=>"rpm"},installed.id,installed.version,tool,elevate
+    ]))?;
     let mut command=Command::new(elevate);command.arg(tool);
     match installed.manager{Manager::Debian=>{command.args(["--remove","--"]);},Manager::Rpm=>{command.args(["-e","--"]);}}
     command.arg(&installed.id);
-    Ok((command,false))
+    Ok((command,false,fingerprint))
 }
 #[cfg(test)]mod tests{use super::*;
  #[test]fn direct_rpm_removal_respects_manager_protection(){

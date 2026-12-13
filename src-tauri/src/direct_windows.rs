@@ -126,14 +126,22 @@ fn plan(id:&str,entry:&Entry)->Result<(PathBuf,Vec<String>),String>{
     if matches!(name.as_str(),"cmd.exe"|"powershell.exe"|"pwsh.exe"|"wscript.exe"|"cscript.exe"|"mshta.exe"|"rundll32.exe"|"regsvr32.exe"|"msiexec.exe"|"explorer.exe"|"bash.exe"|"sh.exe"){return Err("Shell-based or indirect uninstall commands require native settings.".into());}
     Ok((local_exe(executable)?,args[1..].to_vec()))
 }
-pub(crate) fn uninstall_plan(id:&str,expected_version:&str)->Result<(Command,bool),String>{
+pub(crate) fn uninstall_plan(id:&str,expected_version:&str)->Result<(Command,bool,String),String>{
     let entry=read_entry(id,true)?.ok_or("No exact native uninstall entry found.")?;
     crate::tracked_authority::require_reviewed_version(&entry.version,expected_version)?;
     let (executable,args)=plan(id,&entry)?;
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    let binary=crate::download_control::reviewed_digest(&executable,None,Some(512*1024*1024),||{
+        if std::time::Instant::now()>=deadline{Err("Native uninstaller review timed out.".into())}else{Ok(())}
+    })?;
     if read_entry(id,true)?.as_ref()!=Some(&entry){return Err("Native uninstall entry changed; review again.".into());}
+    binary.recheck(&executable)?;
+    let fingerprint=crate::tracked_authority::review_fingerprint(&serde_json::json!([
+        "windows",id,entry.version,entry.scope,entry.view,entry.command,entry.msi,executable,args,binary.digest
+    ]))?;
     let mut command=Command::new(executable);
     command.args(args).creation_flags(0x08000000);
-    Ok((command,entry.msi))
+    Ok((command,entry.msi,fingerprint))
 }
 #[cfg(test)]mod tests{use super::*;
  #[test]fn missing_display_version_is_unknown_not_absent(){

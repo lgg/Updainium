@@ -82,6 +82,16 @@ pub(crate) fn reviewed_direct_uninstall(root:&Value,id:&str,url:&str,identifier:
     }
     direct(row)
 }
+pub(crate) fn review_fingerprint(value:&Value)->Result<String,String>{
+    let canonical=serde_json::to_string(value).map_err(|_|"Invalid native uninstall evidence.")?;
+    Ok(crate::external_store::content_revision(&canonical))
+}
+pub(crate) fn require_review_fingerprint(observed:&str,expected:&str)->Result<(),String>{
+    if expected.len()!=64||!expected.bytes().all(|b|b.is_ascii_hexdigit())||observed!=expected{
+        return Err("Native uninstall scope, path or executable changed after review. Review again.".into());
+    }
+    Ok(())
+}
 pub(crate) fn require_reviewed_version(observed:&str,expected:&str)->Result<(),String>{
     if observed.trim().is_empty()||observed!=expected{
         return Err("Installed version changed after uninstall review; refresh and review again.".into());
@@ -147,6 +157,16 @@ mod tests{
         assert!(require_reviewed_version("1.0","1.0").is_ok());
         assert!(require_reviewed_version("1.0.1","1.0").is_err());
         assert!(require_reviewed_version("","").is_err());
+    }
+    #[test]fn direct_uninstall_review_rejects_same_version_identity_drift(){
+        let original=json!(["windows","Example.App","1.0","user",0,"C:/App/uninstall.exe","a"]);
+        let fingerprint=review_fingerprint(&original).unwrap();
+        assert!(require_review_fingerprint(&fingerprint,&fingerprint).is_ok());
+        for (index,value) in [(3,json!("machine")),(4,json!(256)),(5,json!("C:/Other/uninstall.exe")),(6,json!("b"))]{
+            let mut changed=original.clone();changed[index]=value;
+            assert!(require_review_fingerprint(&review_fingerprint(&changed).unwrap(),&fingerprint).is_err());
+        }
+        assert!(require_review_fingerprint(&fingerprint,"").is_err());
     }
     #[test]fn explicit_vendor_launch_does_not_authorize_mutation(){
         let row=json!({"id":"app","repo":"owner/Example","appIdentifier":"Example.App","updateAuthority":"vendor"});

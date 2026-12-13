@@ -3296,6 +3296,15 @@ const downloadStatusLabel = $derived(
     const appName = source.repo.split("/").at(-1) ?? source.repo;
     const from=installedVersions[source.id],binding=executionBinding(source);
     if(typeof from!=="string"||!from.trim()||weeklyRunning||scheduledCheckRunning)return;
+    let reviewFingerprint:string|undefined;
+    if(!source.portableDirectory){
+      if(uninstalling||!source.appIdentifier)return;
+      uninstalling=source.id;
+      try{
+        reviewFingerprint=await invoke<string>("review_direct_uninstall",{identifier:source.appIdentifier,sourceId:source.id,sourceUrl:source.url,expectedVersion:from});
+      }catch(error){setSourceError(source.id,t("errors.couldNotUninstallApp",{error:messageOf(error)}));return;}
+      finally{uninstalling=null;}
+    }
     if (!(await requestConfirm(t("dialogs.uninstallExactConfirm", { appName,version:from }), { title: t("dialogs.uninstallApp"), actionLabel: t("actions.uninstall") }))) return;
     const current=sources.find(item=>item.id===source.id);
     if(!current||executionBinding(current)!==binding||installedVersions[source.id]!==from||weeklyRunning||scheduledCheckRunning||!canUninstall(current))return;
@@ -3309,7 +3318,7 @@ const downloadStatusLabel = $derived(
       await revokeResumeSession(source.id);
       await operationCoordinator.run(source.id,"uninstall",async()=>{
         attemptId=await beginOperationAttempt(source,"uninstall",from);
-        return source.portableDirectory?invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url,expectedVersion:from,retention:getSettings().portableRollbackRetention??1,retentionBudgetGib:getSettings().portableRollbackBudgetGiB??16 }):invoke("uninstall_app", { identifier: source.appIdentifier, sourceId:source.id, sourceUrl:source.url, expectedVersion:from });
+        return source.portableDirectory?invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url,expectedVersion:from,retention:getSettings().portableRollbackRetention??1,retentionBudgetGib:getSettings().portableRollbackBudgetGiB??16 }):invoke("uninstall_app", { identifier: source.appIdentifier, sourceId:source.id, sourceUrl:source.url, expectedVersion:from,reviewFingerprint });
       });
       sources = sources.map((item) =>
         item.id === source.id
