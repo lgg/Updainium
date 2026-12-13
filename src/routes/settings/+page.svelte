@@ -114,6 +114,12 @@ import { locale, locales, t } from "#lib/i18n";
     finally{osSchedulerBusy=false;}
   }
   const prefetchUpdates=$derived(getSetting("plugins.updateChecks.prefetch")===true);
+  function transferMinutes(key:string,choices:number[],fallback:number):number{
+    const value=getSetting("plugins.downloadBudget."+key);
+    return typeof value==="number"&&choices.includes(value)?value:fallback;
+  }
+  const foregroundMinutes=$derived(transferMinutes("foregroundMinutes",[15,30,60,120],120));
+  const prefetchMinutes=$derived(transferMinutes("prefetchMinutes",[1,3,5,10,15],3));
   let releaseNotesTranslationEnabled = $state(false);
   let releaseNotesTranslationLanguage = $state("en");
   let translationCacheStatus = $state("");
@@ -835,6 +841,8 @@ import { locale, locales, t } from "#lib/i18n";
         <label class="setting-row"><span class="setting-copy"><strong>{t("automation.notify")}</strong><span>{t("automation.notifyHint")}</span></span><input type="checkbox" checked={notifyUpdates} disabled={!ready || busy||notifyPermissionBusy} onchange={e=>{const input=e.currentTarget,value=input.checked;void run(async()=>{if(value)await enableNotifyPermission();await setSetting("plugins.updateChecks.notifications",value);}).finally(()=>{input.checked=notifyUpdates;});}} /></label>
         <p role="status">{t("automation.permission."+notifyPermission)}</p>{#if notifyPermission!=="granted"}<button type="button" class="secondary" disabled={busy||notifyPermissionBusy} onclick={enableNotifyPermission}>{t("automation.requestPermission")}</button>{/if}
         <label class="setting-row"><span class="setting-copy"><strong>{t("automation.prefetch")}</strong><span>{t("automation.prefetchHint")}</span></span><input type="checkbox" checked={prefetchUpdates} disabled={!ready || busy} onchange={e=>{const input=e.currentTarget,value=input.checked;void run(()=>setSetting("plugins.updateChecks.prefetch",value)).finally(()=>{input.checked=prefetchUpdates;});}} /></label>
+        <label class="setting-row"><span class="setting-copy"><strong>{t("automation.foregroundDeadline")}</strong><span>{t("automation.foregroundDeadlineHint")}</span></span><select value={foregroundMinutes} disabled={!ready||busy} onchange={e=>{const input=e.currentTarget,value=Number(input.value);void run(()=>setSetting("plugins.downloadBudget.foregroundMinutes",value)).finally(()=>{input.value=String(foregroundMinutes);});}}>{#each [15,30,60,120] as minutes}<option value={minutes}>{minutes} {t("automation.minutesUnit")}</option>{/each}</select></label>
+        <label class="setting-row"><span class="setting-copy"><strong>{t("automation.prefetchDeadline")}</strong><span>{t("automation.prefetchDeadlineHint")}</span></span><select value={prefetchMinutes} disabled={!ready||busy} onchange={e=>{const input=e.currentTarget,value=Number(input.value);void run(()=>setSetting("plugins.downloadBudget.prefetchMinutes",value)).finally(()=>{input.value=String(prefetchMinutes);});}}>{#each [1,3,5,10,15] as minutes}<option value={minutes}>{minutes} {t("automation.minutesUnit")}</option>{/each}</select></label>
         <label class="setting-row"><span class="setting-copy"><strong>{t("automatic.title")}</strong><span>{t("automatic.globalHint")}</span></span><input type="checkbox" checked={automaticUpdatesEnabled} disabled={!ready||busy} onchange={e=>{const input=e.currentTarget,value=input.checked;void run(()=>setSetting("plugins.automaticUpdates.enabled",value)).finally(()=>{input.checked=automaticUpdatesEnabled;});}} /></label>
         <div class="group-body"><AutomationPolicyEditor config={getSettings().plugins.automaticUpdates} disabled={!ready||busy} onSave={saveGlobalAutomationPolicy}/></div>
         <div class="setting-row">
