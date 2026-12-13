@@ -1,24 +1,21 @@
-# Catalogs and website — development status
+# Catalogs and website
 
-The currently published Windows portable v2.0.0 predates these changes. The implementation is in PR #20; #22 and #23 remain open until their requirements and acceptance checks are verified.
+Catalogs, subscriptions and themes are part of the stable v2.0 line. See the [latest Windows x64 Portable release](https://github.com/lgg/Updainium/releases/latest). The current implementation is in master and the v2.0.3 follow-up candidate; see #18 for code and #24 for independent manual acceptance.
 
 ## Catalogs
 
-Open Catalogs from the library. Review a public HTTPS URL, a local JSON manifest, or an exact GitHub repository/ref/path with the existing GitHub credential. A preview or deep link never installs applications or grants subscription consent. Review compatible variants, select at most 100, and add explicitly. Existing tracked sources remain unchanged.
+Open Catalogs from the library. Review a public HTTPS URL, a local JSON manifest, or an exact GitHub repository/ref/path with the global GitHub API token or a separately approved dedicated token. A preview or deep link never installs applications or grants subscription consent. Review compatible variants, select at most 100, and add explicitly. Existing tracked sources remain unchanged.
 
-Subscriptions are manual by default. Opt in to automatic checks and choose an interval from 1 to 720 hours. Private refresh requires the same credential scope; access failures or changed credentials require review. Public cached manifests have a shared 512 KiB budget; private manifests are memory-only and are not exported. Backups restore public subscriptions paused. Exports of library, favorites, category, or selected applications exclude explicit private sources and machine execution details. Review the JSON before saving or publishing.
+Subscriptions are manual by default. Opt in to automatic checks and choose an interval from 1 to 720 hours. Private refresh requires the same credential scope; access failures or changed credentials require review. Public cached manifests have a shared 512 KiB budget. Private offline reuse is opt-in and requires a previously reviewed scope: accepted snapshots and a diff baseline persist in a separate bounded device cache (user-bound DPAPI on Windows, owner-only file permissions on Unix). Known revocation or changed credentials cannot authorize stale content. Private subscription references and cache are omitted from portable backups; public subscriptions restore paused. Public exports exclude private catalog provenance and machine execution details. Review JSON before publishing.
 
-See the source schema and example in site/catalog-schema.json and site/example-catalog.json. The supported repository variants are GitHub, GitLab.com, Codeberg, and exact supported native manager identities; other platforms can be represented as metadata.
+The authoritative credential, refresh and notification contract is [shared-catalogs.md](shared-catalogs.md). See the [schema](../site/catalog-schema.json) and [example](../site/example-catalog.json) for format details. Unsupported platform entries are metadata, not installation permission.
 
 ## Static website
 
-Source: site/ in the integration branch. Deployment snapshot: gh-pages branch, root, including six existing real screenshots (light/dark) from static/. No new screenshot was represented as a capture from the current release. The site has English pages, theme preferences, language selection with English fallback, docs navigation and search, and verified release-asset selection. All 55 relative resource links across the four HTML pages were checked against the deployment tree.
+The canonical source is site/ in master. [website.md](website.md) describes the master-only static build and Pages deployment workflow. The six historical screenshots are explicitly labelled, not represented as current GUI evidence. The site has English pages, theme preferences, language selection with English fallback, docs navigation/search and verified release-asset selection.
 
-The Pages setting could not be read or changed through the available GitHub connector. Enable Settings → Pages → Deploy from a branch → gh-pages → /(root), subject to the owner's deployment/runner policy. Then confirm the actual site URL and smoke-test desktop/mobile, download selection, navigation, and the light/dark theme. Do not mark the site live before the real URL works. Future deployments should copy the site/ tree and matching assets; do not use a hosted CI build.
+The master-based build passed in Actions run 49069986931 (132 links, 25 sections). GitHub Pages still requires the repository owner to select Settings → Pages → Source → GitHub Actions, then run Publish master website on master. The existing gh-pages ref is retained until a verified live deployment. No application compilation or tests are required for website-only publication.
 
-## Remaining verification and scope
+## Remaining verification
 
-- New TypeScript/Rust/Svelte code and regression tests must be run on GitHub-hosted `windows-2022`; no new CI was dispatched during this code pass.
-- Independent credential references for multiple private catalog accounts, durable private offline behavior without exposing revoked content, full private-entry diff and mocked HTTP/credential-revocation integration coverage need completion/review.
-- Full localized site and interface are part of #19, not the current English site.
-- #24 tracks manual acceptance separately. Do not overwrite the existing v2.0.0 release; publish a distinct follow-up version only after verification.
+The shared Windows automated CI has exercised catalog schema, backup and credential/transport fixtures. Actual device vault use, account rotation, offline/restart and mounted UI behavior, as well as live site/download checks, remain in #24. Code/audit gaps remain in #18; full localization is #19. See the exact run evidence in the roadmap rather than treating an old source checkpoint as current release status.

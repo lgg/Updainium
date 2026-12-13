@@ -164,3 +164,6 @@ The technical history reconciliation includes the exact legacy tip and old Pages
 ## Follow-up exact CLI gaps
 
 The legacy CLI also exposed `package-search-many` and `package-update` for untracked package identities. Single-manager search and catalog-bound checks do not fully replace these. The follow-up candidate restores these capabilities through the current shared identity, native evidence and approved external-adapter contracts; it does not restore legacy mutation code. Completion remains subject to candidate verification and release. Other semantic and manual acceptance remains tracked in #18 and #24.
+
+
+The v2.0.3 native tests for the follow-up CLI changes passed in [49070516978](https://github.com/lgg/Updainium/actions/runs/49070516978) (366/366 Rust; four new tests). Packaging, exact-ZIP integration and publication are separately verified; this note is not a release claim.

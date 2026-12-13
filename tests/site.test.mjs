@@ -122,3 +122,17 @@ test("master publication admits only a matching stable release ancestor and pins
   assert.doesNotMatch(html,/candidate|not yet released|\/blob\/master\//i);
  }finally{await rm(out,{recursive:true,force:true});}
 });
+
+
+test("catalog documentation describes the reviewed persistent private cache instead of obsolete session-only storage",async()=>{
+ for(const path of ["guide/index.html","catalogs/index.html"]){
+  const html=await readFile(new URL("../site/"+path,import.meta.url),"utf8");
+  assert.match(html,/device-local cache/);
+  assert.doesNotMatch(html,/session-only|current session|session cache/i);
+ }
+ const index=await readFile(new URL("../site/search.json",import.meta.url),"utf8");
+ assert.doesNotMatch(index,/session-only|current session|session cache/i);
+ const guide=await readFile(new URL("../docs/catalogs-and-pages.md",import.meta.url),"utf8");
+ assert.match(guide,/user-bound DPAPI/);
+ assert.doesNotMatch(guide,/memory-only|Deploy from a branch/i);
+});
