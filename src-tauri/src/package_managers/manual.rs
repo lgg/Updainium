@@ -151,6 +151,13 @@ mod tests{
     #[test]
     fn exact_identity_rejects_ambiguous_or_inappropriate_options(){
         assert!(parse_update(&args(&["ext-test","source","user","package","--json"])).is_ok());
+        assert!(parse_update(&args(&["winget","winget","user","Vendor.App"])).is_ok());
+        assert!(parse_update(&args(&["winget","winget","unknown","Vendor.App"])).is_err());
+        assert!(parse_update(&args(&["winget","winget","user","Vendor.App","--repository","repo"])).is_err());
+        assert!(parse_update(&args(&["flatpak","flathub","user","org.example.App"])).is_err());
+        assert!(parse_update(&args(&["flatpak","flathub","user","org.example.App","--variant","x86_64/stable"])).is_ok());
+        assert!(parse_update(&args(&["dnf","rpm","system","curl.x86_64","--repository","fedora"])).is_ok());
+        assert!(parse_update(&args(&["dnf","rpm","system","curl.x86_64","--repository","--all"])).is_err());
         for fields in [
             vec!["ext-test","source","user","--help"],
             vec!["ext-test","source","user","package","--variant","x"],
