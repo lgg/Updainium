@@ -54,6 +54,11 @@ if ($ExactReleaseToolchain) {
         ([string]$npm).Trim() -cne '11.21.3' -or
         ([string]$rust) -notmatch '^rustc 1\.100\.1 ' -or
         $verbose -notmatch '(?m)^commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\s*
+        ([string]$cargo) -notmatch '^cargo 1\.100\.1 \(3acc79c0c ' ) {
+        throw 'Resolved toolchain differs from the reviewed release profile.'
+    }
+}
+Write-Output "Existing tools: $node; npm $npm; $rust; $cargo; target $Target"
  -or
         ([string]$cargo) -notmatch '^cargo 1\.100\.1 \(3acc79c0c ' ) {
         throw 'Resolved toolchain differs from the reviewed release profile.'
