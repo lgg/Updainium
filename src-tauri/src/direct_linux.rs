@@ -132,9 +132,10 @@ fn ensure_removable(installed:&Installed)->Result<(),String>{
     }
     Ok(())
 }
-pub(crate) fn uninstall(id:&str)->Result<(),String>{
+pub(crate) fn uninstall(id:&str,expected_version:&str)->Result<(),String>{
     let deadline=Instant::now()+Duration::from_secs(30);
     let installed=observe(id,false,deadline)?.ok_or("No exact installed native package found.")?;
+    crate::tracked_authority::require_reviewed_version(&installed.version,expected_version)?;
     ensure_removable(&installed)?;
     let tool=match installed.manager{
         Manager::Debian=>executable(&["/usr/bin/dpkg","/bin/dpkg"]),

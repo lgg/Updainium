@@ -3309,7 +3309,7 @@ const downloadStatusLabel = $derived(
       await revokeResumeSession(source.id);
       await operationCoordinator.run(source.id,"uninstall",async()=>{
         attemptId=await beginOperationAttempt(source,"uninstall",from);
-        return source.portableDirectory?invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url,expectedVersion:from,retention:getSettings().portableRollbackRetention??1,retentionBudgetGib:getSettings().portableRollbackBudgetGiB??16 }):invoke("uninstall_app", { identifier: source.appIdentifier });
+        return source.portableDirectory?invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url,expectedVersion:from,retention:getSettings().portableRollbackRetention??1,retentionBudgetGib:getSettings().portableRollbackBudgetGiB??16 }):invoke("uninstall_app", { identifier: source.appIdentifier, sourceId:source.id, sourceUrl:source.url, expectedVersion:from });
       });
       sources = sources.map((item) =>
         item.id === source.id

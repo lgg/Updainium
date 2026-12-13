@@ -54,11 +54,14 @@ pub(crate) fn version(identifier:&str)->Result<Option<String>,String>{
     if dict.get("pkgid").and_then(plist::Value::as_string)!=Some(identifier){return Err("Package receipt identity changed.".into());}
     confirmed_version(dict.get("pkg-version").and_then(plist::Value::as_string))
 }
-pub(crate) fn uninstall(identifier:&str)->Result<(),String>{
+pub(crate) fn uninstall(identifier:&str,expected_version:&str)->Result<(),String>{
     let paths=find_bundles(identifier)?;
     let [path]=paths.as_slice()else{return Err("Uninstall requires exactly one supported installed application bundle.".into());};
-    let (id,_,_)=crate::installed_inventory::bundle_evidence(path)?;
-    if id!=identifier||find_bundles(identifier)?!=paths{return Err("Bundle identity changed before uninstall.".into());}
+    let evidence=crate::installed_inventory::bundle_evidence(path)?;
+    if evidence.0!=identifier||find_bundles(identifier)?!=paths{return Err("Bundle identity changed before uninstall.".into());}
+    let version=confirmed_version(evidence.2.as_deref())?.ok_or("Installed bundle version unavailable.")?;
+    crate::tracked_authority::require_reviewed_version(&version,expected_version)?;
+    if crate::installed_inventory::bundle_evidence(path)?!=evidence{return Err("Bundle evidence changed before uninstall.".into());}
     // Pass the path as data, not executable AppleScript text.
     let script="on run argv\nset selectedApp to POSIX file (item 1 of argv)\ntell application \"Finder\" to delete selectedApp\nend run";
     let status=Command::new("/usr/bin/osascript").args(["-e",script,"--"]).arg(path).status().map_err(|e|e.to_string())?;

@@ -1369,7 +1369,7 @@ pub(crate) fn validate_identifier(identifier: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn uninstall_app(app:tauri::AppHandle,identifier: String) -> Result<(), String> {
+async fn uninstall_app(app:tauri::AppHandle,identifier:String,source_id:String,source_url:String,expected_version:String)->Result<(),String>{
     validate_identifier(&identifier)?;
     tauri::async_runtime::spawn_blocking(move||{
         let _admission=admit_gui_mutation(&app)?;
@@ -1379,30 +1379,30 @@ async fn uninstall_app(app:tauri::AppHandle,identifier: String) -> Result<(), St
         package_managers::require_native_idle(&config)?;
         let raw=external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
         let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
-        tracked_authority::direct_identifier(&root,&identifier)?;
-        uninstall_app_inner(&identifier)
+        tracked_authority::reviewed_direct_uninstall(&root,&source_id,&source_url,&identifier,&expected_version)?;
+        uninstall_app_inner(&identifier,&expected_version)
     }).await.map_err(|_|"Native uninstall worker failed; refresh installation state.".to_owned())?
 }
-fn uninstall_app_inner(identifier:&str)->Result<(),String>{
+fn uninstall_app_inner(identifier:&str,expected_version:&str)->Result<(),String>{
 
     #[cfg(target_os = "macos")]
     {
-        return direct_macos::uninstall(identifier);
+        return direct_macos::uninstall(identifier,expected_version);
     }
     #[cfg(target_os = "windows")]
     {
-        return direct_windows::uninstall(identifier);
+        return direct_windows::uninstall(identifier,expected_version);
     }
     #[cfg(target_os = "linux")]
     {
-        return uninstall_linux_app(identifier);
+        return uninstall_linux_app(identifier,expected_version);
     }
     #[allow(unreachable_code)]
     Err("Uninstalling apps is not supported on this operating system.".into())
 }
 
 #[cfg(target_os = "linux")]
-fn uninstall_linux_app(identifier:&str)->Result<(),String>{direct_linux::uninstall(identifier)}
+fn uninstall_linux_app(identifier:&str,expected_version:&str)->Result<(),String>{direct_linux::uninstall(identifier,expected_version)}
 
 #[cfg(target_os = "macos")]
 fn installed_macos_version(identifier:&str)->Result<Option<String>,String>{direct_macos::version(identifier)}

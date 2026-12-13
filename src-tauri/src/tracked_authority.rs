@@ -67,6 +67,27 @@ pub(crate) fn direct_identifier(root:&Value,identifier:&str)->Result<(),String>{
     if !row["id"].as_str().is_some_and(crate::external::valid_id){return Err("Invalid tracked native source ID.".into());}
     direct(row)
 }
+/// Require the exact tracked source reviewed by the user, not merely an
+/// identifier that happens to belong to some other source at dispatch time.
+pub(crate) fn reviewed_direct_uninstall(root:&Value,id:&str,url:&str,identifier:&str,version:&str)->Result<(),String>{
+    if !crate::external::valid_id(id)||version.trim().is_empty()||version.len()>1024||version.chars().any(char::is_control){
+        return Err("Invalid direct uninstall review.".into());
+    }
+    direct_identifier(root,identifier)?;
+    let rows=root["sources"].as_array().ok_or("Invalid catalog.")?;
+    let mut matched=rows.iter().filter(|row|row["id"].as_str()==Some(id));
+    let row=matched.next().ok_or("Reviewed source unavailable.")?;
+    if matched.next().is_some()||row["url"].as_str()!=Some(url)||row["appIdentifier"].as_str()!=Some(identifier){
+        return Err("Reviewed uninstall source changed.".into());
+    }
+    direct(row)
+}
+pub(crate) fn require_reviewed_version(observed:&str,expected:&str)->Result<(),String>{
+    if observed.trim().is_empty()||observed!=expected{
+        return Err("Installed version changed after uninstall review; refresh and review again.".into());
+    }
+    Ok(())
+}
 /// Exact, unique direct launch binding; vendor-managed apps may be opened explicitly,
 /// but this does not authorize mutation or automatic reopening after installation.
 pub(crate) fn direct_launch_binding(root:&Value,id:&str,identifier:&str,name:&str)->Result<Value,String>{
@@ -114,6 +135,18 @@ mod tests{
             let mut denied=row.clone();denied[key]=value;
             assert!(direct_identifier(&root(vec![denied]),"Example.App").is_err(),"{key}");
         }
+    }
+    #[test]fn direct_uninstall_is_bound_to_exact_reviewed_source_and_version(){
+        let row=json!({"id":"app","url":"https://github.com/owner/app","appIdentifier":"Example.App"});
+        let root=|rows:Vec<Value>|json!({"version":1,"sources":rows});
+        assert!(reviewed_direct_uninstall(&root(vec![row.clone()]),"app","https://github.com/owner/app","Example.App","1.0").is_ok());
+        assert!(reviewed_direct_uninstall(&root(vec![row.clone()]),"other","https://github.com/owner/app","Example.App","1.0").is_err());
+        assert!(reviewed_direct_uninstall(&root(vec![row.clone()]),"app","https://github.com/owner/other","Example.App","1.0").is_err());
+        assert!(reviewed_direct_uninstall(&root(vec![row.clone()]),"app","https://github.com/owner/app","Example.App","").is_err());
+        assert!(reviewed_direct_uninstall(&root(vec![row.clone(),row.clone()]),"app","https://github.com/owner/app","Example.App","1.0").is_err());
+        assert!(require_reviewed_version("1.0","1.0").is_ok());
+        assert!(require_reviewed_version("1.0.1","1.0").is_err());
+        assert!(require_reviewed_version("","").is_err());
     }
     #[test]fn explicit_vendor_launch_does_not_authorize_mutation(){
         let row=json!({"id":"app","repo":"owner/Example","appIdentifier":"Example.App","updateAuthority":"vendor"});
