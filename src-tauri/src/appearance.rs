@@ -28,7 +28,7 @@ fn locale_valid(locale:&str)->bool{
     }
 }
 pub(crate) fn name_valid(name:&str)->bool{
-    name.len()>=5&&name.len()<=124&&name.as_bytes()[0].is_ascii_alphanumeric()&&name.to_ascii_lowercase().ends_with(".css")&&!name.contains("..")&&name.bytes().all(|b|b.is_ascii_alphanumeric()||b"._ -".contains(&b))&&
+    name.len()>=5&&name.len()<=124&&name.as_bytes()[0].is_ascii_alphanumeric()&&name.to_ascii_lowercase().ends_with(".css")&&!name.contains("..")&&!name.to_ascii_lowercase().ends_with(" .css")&&name.bytes().all(|b|b.is_ascii_alphanumeric()||b"._ -".contains(&b))&&
     !matches!(name.split(['.',' ']).next().unwrap_or("").to_ascii_uppercase().as_str(),"CON"|"PRN"|"AUX"|"NUL"|"COM0"|"LPT0"|"COM1"|"COM2"|"COM3"|"COM4"|"COM5"|"COM6"|"COM7"|"COM8"|"COM9"|"LPT1"|"LPT2"|"LPT3"|"LPT4"|"LPT5"|"LPT6"|"LPT7"|"LPT8"|"LPT9")
 }
 pub(crate) fn css_valid(css:&str)->bool{
@@ -316,7 +316,7 @@ mod tests{
         assert!(css_valid("/* local */ :root{--accent:#abc;}"));
         for value in ["a{background:cross-fade('relative.png',red,50%)}","a{background:-webkit-cross-fade('relative.png',red,50%)}","a{background:element(#local)}","/* ghp_synthetic */ :root{--accent:red}","/* github_pat_synthetic */","/* Bearer synthetic */","/* password = synthetic */","/* token: synthetic */"]{assert!(!css_valid(value),"{value}");}
         assert!(css_valid(":root{--color-token:#abc;}"));
-        for value in ["../a.css","CON.css","CON .css","COM1 .css","LPT9 extra.css","x/other.css","a..b.css"]{assert!(!name_valid(value));}
+        for value in ["../a.css","CON.css","CON .css","COM1 .css","LPT9 extra.css","x/other.css","a..b.css","test .css","test .CSS"]{assert!(!name_valid(value));}
     }
     #[test]fn restore_rejects_case_collisions_and_preserves_a_concurrent_local_edit(){
         let dir=std::env::temp_dir().join(format!("updainium-appearance-test-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));

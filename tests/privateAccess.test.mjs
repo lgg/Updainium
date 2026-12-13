@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { privateAssetUrl, privateArgs } from "../src/lib/privateAccess.ts";
+import { privateAssetUrl, privateArgs, privateRepositoryUrl } from "../src/lib/privateAccess.ts";
 import { createBackup } from "../src/lib/backup.ts";
 import { resolveProvider } from "../src/lib/providers/registry.ts";
 
@@ -40,4 +40,20 @@ test("private Gitea assets prefer exact scoped metadata endpoints and reject glo
   for(const apiUrl of ["https://forge.example/api/v1/repos/owner/other/releases/7/assets/2","https://forge.example/api/v1/repos/owner/repo/releases/0/assets/2","https://forge.example/api/v1/repos/owner/repo/releases/9223372036854775808/assets/2","https://forge.example/attachments/550e8400-e29b-41d4-a716-446655440000",asset.apiUrl+"?token=secret"]){
     assert.equal(privateAssetUrl(source,{...asset,apiUrl}),undefined);
   }
+});
+
+
+test("private credentials cannot be associated with an incompatible provider host or empty URL delimiters",()=>{
+ assert.ok(privateRepositoryUrl("https://github.com/owner/project","github"));
+ assert.ok(privateRepositoryUrl("https://git.example/group/subgroup/project","gitlab"));
+ assert.ok(privateRepositoryUrl("https://git.example:8443/user/project","gitea"));
+ for(const provider of ["gitlab","gitea"]){
+  for(const host of ["github.com","api.github.com"]){
+   assert.equal(privateRepositoryUrl("https://"+host+"/owner/project",provider),undefined);
+   assert.throws(()=>privateArgs({url:"https://"+host+"/owner/project",privateProvider:provider}));
+  }
+ }
+ for(const suffix of ["?","#","?token=synthetic","#fragment"]){
+  assert.equal(privateRepositoryUrl("https://github.com/owner/project"+suffix,"github"),undefined);
+ }
 });

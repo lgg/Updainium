@@ -58,9 +58,10 @@ export function downloadedCache(source:CacheFields&{sha256?:string},value:unknow
 }
 
 /** A local hash is evidence about the reviewed cache, not a new download.
- * Unsigned cached bytes that changed must be downloaded again. */
+ * Unsigned cached bytes must have a matching prior download digest; unrecorded
+ * or changed bytes must be downloaded again. */
 export function recheckedCache(source:CacheFields&{sha256?:string},computed:unknown):{ok:boolean;fields:CacheFields}{
-  if(!digest(computed)||source.downloadedSha256!==undefined&&
+  if(!digest(computed)||source.downloadedSha256===undefined&&source.sha256===undefined||source.downloadedSha256!==undefined&&
      (!digest(source.downloadedSha256)||source.downloadedSha256.toLowerCase()!==computed.toLowerCase())){
     return {ok:false,fields:failedCache(computed)};
   }

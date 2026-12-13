@@ -79,3 +79,16 @@ test("metadata refresh retains only coherent existing evidence (shared native fi
   if(row.status==="failed"||!row.same){assert.equal(result.signatureStatus,"unavailable",row.name);assert.equal(result.signatureIdentity,undefined,row.name);}
  }
 });
+
+
+test("manual hashing cannot establish trust in an unrecorded unsigned cache file",()=>{
+ const unrecorded={downloadPath:"/cache/unknown"};
+ const result=recheckedCache(unrecorded,digest);
+ assert.equal(result.ok,false);assert.equal(result.fields.downloadPath,undefined);
+ assert.equal(result.fields.verificationStatus,"failed");
+ assert.equal(result.fields.hashVerified,false);
+ const published=recheckedCache({...unrecorded,sha256:digest},digest);
+ assert.equal(published.ok,true);assert.equal(published.fields.hashVerified,true);
+ assert.equal(recheckedCache({...unrecorded,sha256:digest},"b".repeat(64)).ok,false);
+ assert.equal(recheckedCache({...unrecorded,sha256:"not-a-digest"},digest).ok,false);
+});

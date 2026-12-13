@@ -38,6 +38,7 @@ fn valid_token(token:&str)->bool{
     !token.is_empty()&&token.len()<=4096&&token.bytes().all(|b|(33..=126).contains(&b))
 }
 fn api_root(provider:Provider,base:&Url)->Result<Url,String>{
+    if provider!=Provider::Github&&matches!(base.host_str(),Some("github.com"|"api.github.com")){return Err("GitHub hosts require the GitHub provider.".into());}
     match provider{
         Provider::Github=>{
             if base.host_str()!=Some("github.com")||base.port().is_some(){return Err("GitHub private access currently supports github.com only.".into());}
@@ -329,6 +330,19 @@ pub async fn download(scope:&Scope,credential:&Credential,initial:Url,expected_n
 mod tests{
     use super::*;
     fn scope(provider:Provider,url:&str)->Scope{Scope::from_access(&PrivateAccess{provider,repository_url:url.into()}).unwrap()}
+    #[test]fn private_repository_provider_host_and_delimiters_are_checked(){
+        for provider in [Provider::Gitlab,Provider::Gitea]{
+            for host in ["github.com","api.github.com"]{
+                let base=origin(&format!("https://{host}")).unwrap();
+                assert!(api_root(provider,&base).is_err());
+                assert!(Scope::from_access(&PrivateAccess{provider,repository_url:format!("https://{host}/owner/project")}).is_err());
+            }
+        }
+        for suffix in ["?","#","?token=synthetic","#fragment"]{
+            assert!(Scope::from_access(&PrivateAccess{provider:Provider::Github,repository_url:format!("https://github.com/owner/project{suffix}")}).is_err());
+        }
+        assert!(Scope::from_access(&PrivateAccess{provider:Provider::Gitea,repository_url:"https://git.example:8443/user/project".into()}).is_ok());
+    }
     #[test]fn private_metadata_is_scoped(){
         let scope=scope(Provider::Github,"https://github.com/Owner/Repo");
         assert!(scope.validate_metadata(&Url::parse("https://api.github.com/repos/owner/repo/releases?page=2").unwrap()).is_ok());
