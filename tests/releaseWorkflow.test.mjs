@@ -36,6 +36,7 @@ test("isolated authorization and independently retryable stages remain mandatory
  assert.match(sections.build,/-BuildOnly/);assert.match(sections.build,/stage-raw/);assert.match(sections.build,/actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/);
  assert.match(sections.package,/needs: \[preflight, build\]/);assert.match(sections.package,/needs\.build\.outputs\.artifact_name/);
  assert.match(sections.package,/check-raw/);assert.match(sections.package,/-BinaryDirectory/);assert.match(sections.package,/-ExpectedGuiSha256/);assert.match(sections.package,/-ExpectedCliSha256/);
+ assert.doesNotMatch(sections.package,/-VerifyCli|verify-cli\.mjs/);
  assert.match(sections.package,/seal-package/);assert.match(sections.package,/actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/);
  assert.match(sections.integration,/needs: \[preflight, package\]/);assert.match(sections.integration,/fail-fast: false/);assert.match(sections.integration,/suite: \[portable, cli, ghost, reclaim\]/);
  assert.match(sections.integration,/tests\/portable-windows\.ps1 -ExtractorPath/);assert.match(sections.integration,/tests\/external-cli-windows\.ps1 -CliPath/);assert.match(sections.integration,/tests\/ghost-zip-integration\.ps1 -ExtractorPath/);assert.match(sections.integration,/tests\/portable-windows\.ps1 -ReclaimOnly/);
@@ -77,4 +78,24 @@ test("package, publisher and integration use the same permanent Windows filename
  assert.match(read("scripts/release-artifacts.mjs"),/return "Updainium_x64_portable\.zip"/);
  assert.match(read("scripts/publish-windows-release.mjs"),/const zip = "Updainium_x64_portable\.zip"/);
  assert.match(sections.integration,/Updainium_x64_portable\.zip/);
+});
+
+
+test("both candidate pipelines defer executable smoke tests to the single mandatory CLI integration",()=>{
+ const audit=read(".github/workflows/audit-candidate.yml");
+ for(const body of [workflow,audit]){
+  const packageJob=body.split("\n  package:\n")[1].split("\n  integration:\n")[0];
+  const integrationJob=body.split("\n  integration:\n")[1];
+  assert.match(packageJob,/-BinaryDirectory/);
+  assert.doesNotMatch(packageJob,/-VerifyCli|verify-cli\.mjs/);
+  assert.match(integrationJob,/suite: \[portable, cli, ghost, reclaim\]/);
+  assert.equal((integrationJob.match(/tests\/external-cli-windows\.ps1 -CliPath/g)||[]).length,1);
+ }
+ const pack=read("scripts/package-windows-portable.ps1");
+ assert.ok(pack.indexOf("Incorrect portable repository identity.")<pack.indexOf("if ($VerifyCli)"));
+ assert.match(pack,/Portable archive content does not match the freshly built file/);
+ const cli=read("tests/external-cli-windows.ps1");
+ assert.match(cli,/Extracted package did not resolve its own empty catalog/);
+ assert.match(cli,/Read-only extracted package query created app-data/);
+ assert.match(cli,/Live manager denial did not identify the read-only override/);
 });

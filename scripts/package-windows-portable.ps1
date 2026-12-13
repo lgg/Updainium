@@ -91,9 +91,9 @@ try {
                 throw "Portable archive content does not match the freshly built file: $path"
             }
         }
+        $identity = Get-Content -LiteralPath (Join-Path $extracted 'updainium.portable') -Raw | ConvertFrom-Json
+        if ($identity.schema -ne 1 -or $identity.sourceUrl -cne "https://github.com/$Repository" -or $identity.version -cne $version -or $identity.architecture -cne $arch) { throw 'Incorrect portable repository identity.' }
         if ($VerifyCli) {
-            $identity = Get-Content -LiteralPath (Join-Path $extracted 'updainium.portable') -Raw | ConvertFrom-Json
-            if ($identity.schema -ne 1 -or $identity.sourceUrl -cne "https://github.com/$Repository" -or $identity.version -cne $version -or $identity.architecture -cne $arch) { throw 'Incorrect portable repository identity.' }
             $previousConfig = $env:UPDAINIUM_CONFIG_DIR
             try {
                 $env:UPDAINIUM_CONFIG_DIR = $null

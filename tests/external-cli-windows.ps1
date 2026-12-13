@@ -15,7 +15,18 @@ function Read-Cli([string[]]$arguments) {
     return ($result | Out-String | ConvertFrom-Json)
 }
 try {
+    # Exercise the actual extracted package before using isolated synthetic catalogs.
+    $packageRoot = Split-Path -LiteralPath $cli -Parent
+    $packageData = Join-Path $packageRoot 'app-data'
+    $marker = Join-Path $packageRoot 'updainium.portable'
+    Assert (Test-Path -LiteralPath $marker -PathType Leaf) 'Extracted portable identity is missing'
+    Assert (!(Test-Path -LiteralPath $packageData)) 'Extracted package unexpectedly contains local data'
+    $env:UPDAINIUM_CONFIG_DIR = $null
+    $empty = Read-Cli @('list','--json')
+    Assert ($empty.state -ceq 'missing' -and @($empty.apps).Count -eq 0) 'Extracted package did not resolve its own empty catalog'
+    Assert (!(Test-Path -LiteralPath $packageData)) 'Read-only extracted package query created app-data'
     $env:UPDAINIUM_CONFIG_DIR = $dir
+    $stderr = Join-Path $dir 'manager-stderr.txt'
     $cap = Read-Cli @('capabilities','--json')
     Assert ($cap.apiVersion -eq 1) 'Incorrect API version'
     $expectedVersion = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../package.json') -Raw | ConvertFrom-Json).version
@@ -34,15 +45,17 @@ try {
     $oldErrorPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'Continue'
-        $managerResult = & $cli manager-installed $manager.id 2>$null
+        $managerResult = & $cli manager-installed $manager.id 2>$stderr
         $managerExit = $LASTEXITCODE
+        Assert ((Get-Content -LiteralPath $stderr -Raw) -match 'read-only') 'Live manager denial did not identify the read-only override'
         Assert ($managerExit -eq 4 -and -not (($managerResult | Out-String).Trim())) 'Read-only override admitted a live manager query'
         foreach ($argsToReject in @(@('queue-pause','--id','app'),@('queue-skip'),@('migration-review','--id','../bad'))) {
             $null = & $cli @argsToReject 2>$null
             Assert ($LASTEXITCODE -eq 2) 'Malformed queue or migration command accepted'
         }
     } finally { $ErrorActionPreference = $oldErrorPreference }
-    Assert ((Read-Cli @('list','--json')).state -eq 'missing') 'Missing catalog not reported'
+    $empty = Read-Cli @('list','--json')
+    Assert ($empty.state -ceq 'missing' -and @($empty.apps).Count -eq 0) 'Missing catalog not reported'
     $aliasSource = Join-Path $dir 'alias-source.exe'
     [IO.File]::Copy($cli,$aliasSource)
     $alias = Join-Path $dir 'cli-alias.exe'
@@ -83,8 +96,9 @@ try {
     $oldErrorPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'Continue'
-        $managerResult = & $cli manager-installed $manager.id 2>$null
+        $managerResult = & $cli manager-installed $manager.id 2>$stderr
         $managerExit = $LASTEXITCODE
+        Assert ((Get-Content -LiteralPath $stderr -Raw) -match 'read-only') 'Live manager denial did not identify the read-only override'
         Assert ($managerExit -eq 4 -and -not (($managerResult | Out-String).Trim())) 'Imported manager preference granted live query authority'
     } finally { $ErrorActionPreference = $oldErrorPreference }
     $portable = Join-Path $dir 'portable copy'

@@ -283,7 +283,7 @@ jobs:
           if ($env:BUILD_TREE -cne $env:EXPECTED_TREE) { throw 'Build tree mismatch.' }
           node.exe scripts/release-artifacts.mjs check-raw "$env:RAW_DIR"
       - name: Package verified binaries without compilation
-        run: ./scripts/package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -VerifyCli -BinaryDirectory "$env:RAW_DIR" -OutputDirectory "$env:PACKAGE_DIR" -ExpectedGuiSha256 "$env:GUI_SHA256" -ExpectedCliSha256 "$env:CLI_SHA256"
+        run: ./scripts/package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -BinaryDirectory "$env:RAW_DIR" -OutputDirectory "$env:PACKAGE_DIR" -ExpectedGuiSha256 "$env:GUI_SHA256" -ExpectedCliSha256 "$env:CLI_SHA256"
       - name: Seal ZIP and independent checksum
         id: seal
         run: node.exe scripts/release-artifacts.mjs seal-package "$env:PACKAGE_DIR"
