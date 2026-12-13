@@ -27,3 +27,20 @@ test("invalid or oversized model inventories fail closed",()=>{
   assert.throws(()=>parseRecords(" ".repeat(MAX_RECORD_BYTES+1)),/budget/);
   assert.throws(()=>parseRecords(JSON.stringify(Array(10001).fill(null))),/inventory/);
 });
+
+import {reviewedManifest,PipelineBudget,MAX_PIPELINE_BYTES} from "../src/lib/translationBudget.ts";
+test("cached manifest must contain valid evidence for the requested language route",()=>{
+ const body=JSON.stringify([record()]),now=1000;
+ assert.deepEqual(reviewedManifest({body,fetchedAt:999},"en","es",now),{body,fetchedAt:999});
+ assert.equal(reviewedManifest({body,fetchedAt:1001},"en","es",now),undefined);
+ assert.equal(reviewedManifest({body,fetchedAt:999},"en","fr",now),undefined);
+ assert.equal(reviewedManifest({body:"[]",fetchedAt:999},"en","es",now),undefined);
+});
+test("pipeline budget is shared across both legs and does not permit overflow",()=>{
+ const budget=new PipelineBudget();
+ budget.consume(MAX_PIPELINE_BYTES-10);
+ assert.equal(budget.remaining,10);
+ assert.throws(()=>budget.consume(11),/budget/);
+ budget.consume(10);assert.equal(budget.remaining,0);
+ assert.throws(()=>budget.consume(1),/budget/);
+});

@@ -32,11 +32,11 @@ jobs:
       run:
         shell: powershell
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
       - name: Validate isolated exact release request
@@ -73,10 +73,10 @@ jobs:
     env:
       EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
@@ -92,13 +92,24 @@ jobs:
           exit $code
       - name: Retain typecheck failure diagnostics
         if: ${{ !cancelled() && steps.typecheck.outcome == 'failure' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: updainium-frontend-typecheck-${{ github.run_attempt }}
           path: ${{ runner.temp }}/updainium-typecheck.txt
           if-no-files-found: warn
           retention-days: 7
-      - run: npm.cmd test
+      - name: Run JavaScript tests once with coverage
+        shell: pwsh
+        run: |
+          npm.cmd run test:coverage 2>&1 | Tee-Object -FilePath js-coverage.txt
+          exit $LASTEXITCODE
+      - name: Retain JavaScript coverage evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: js-coverage
+          path: js-coverage.txt
+          if-no-files-found: warn
       - run: node.exe scripts/release-artifacts.mjs checkout
 
   native:
@@ -112,32 +123,62 @@ jobs:
     env:
       EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable action implementation
         with:
+          toolchain: stable
           targets: x86_64-pc-windows-msvc
+          components: llvm-tools-preview
+      - name: Report resolved toolchain identity
+        run: |
+          rustc -Vv
+          cargo -V
+          node.exe --version
+          npm.cmd --version
       - name: Check provisioned Windows toolchain
         run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
       - run: ./tests/portable-windows.ps1 -TransportOnly
       - run: ./tests/portable-windows.ps1 -ReclaimOnly
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             src-tauri/target/
-          key: windows-2022-debug-rust-${{ hashFiles('**/Cargo.lock') }}
+          key: windows-2022-debug-rust-coverage-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            windows-2022-debug-rust-
+            windows-2022-debug-rust-coverage-
       - run: npm.cmd ci
-      - run: cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Execute native tests once with coverage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $evidence = Join-Path $env:RUNNER_TEMP 'updainium-native-coverage'
+          New-Item -ItemType Directory -Path $evidence -ErrorAction Stop | Out-Null
+          $env:RUSTFLAGS = '-C instrument-coverage'
+          $env:LLVM_PROFILE_FILE = Join-Path $evidence '%p-%m.profraw'
+          cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --message-format=json 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $evidence 'cargo-test.jsonl')
+          $testExit = $LASTEXITCODE
+          if ($null -eq $testExit -or $testExit -ne 0) { throw "Native test execution failed: $testExit" }
+          ./scripts/native-coverage.ps1 -Evidence $evidence
+      - name: Retain native coverage and test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-coverage
+          path: |
+            ${{ runner.temp }}/updainium-native-coverage/cargo-test.jsonl
+            ${{ runner.temp }}/updainium-native-coverage/native-coverage.txt
+            ${{ runner.temp }}/updainium-native-coverage/native-coverage.lcov
+          if-no-files-found: warn
       - run: node.exe scripts/release-artifacts.mjs checkout
 
   build:
@@ -160,19 +201,26 @@ jobs:
         shell: powershell
         run: |
           [IO.File]::AppendAllText($env:GITHUB_ENV, "RAW_DIR=${{ runner.temp }}/updainium-raw-${{ github.run_id }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable action implementation
         with:
+          toolchain: stable
           targets: x86_64-pc-windows-msvc
+      - name: Report resolved toolchain identity
+        run: |
+          rustc -Vv
+          cargo -V
+          node.exe --version
+          npm.cmd --version
       - name: Check provisioned Windows toolchain
         run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry/index/
@@ -190,7 +238,7 @@ jobs:
         id: stage
         run: node.exe scripts/release-artifacts.mjs stage-raw "src-tauri/target/x86_64-pc-windows-msvc/release" "$env:RAW_DIR"
       - name: Preserve compiled binaries before packaging
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ steps.stage.outputs.artifact_name }}
           path: ${{ env.RAW_DIR }}
@@ -221,13 +269,13 @@ jobs:
         run: |
           [IO.File]::AppendAllText($env:GITHUB_ENV, "RAW_DIR=${{ runner.temp }}/updainium-raw-${{ github.run_id }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
           [IO.File]::AppendAllText($env:GITHUB_ENV, "PACKAGE_DIR=${{ runner.temp }}/updainium-package-${{ github.run_id }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ needs.build.outputs.artifact_name }}
           path: ${{ env.RAW_DIR }}
@@ -241,7 +289,7 @@ jobs:
         id: seal
         run: node.exe scripts/release-artifacts.mjs seal-package "$env:PACKAGE_DIR"
       - name: Preserve ZIP before integration tests
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ steps.seal.outputs.artifact_name }}
           path: ${{ env.PACKAGE_DIR }}
@@ -272,13 +320,13 @@ jobs:
         shell: powershell
         run: |
           [IO.File]::AppendAllText($env:GITHUB_ENV, "PACKAGE_DIR=${{ runner.temp }}/updainium-integration-${{ matrix.suite }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ needs.package.outputs.artifact_name }}
           path: ${{ env.PACKAGE_DIR }}
@@ -318,14 +366,14 @@ jobs:
       run:
         shell: powershell
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
       - name: Download the verified package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ needs.package.outputs.artifact_name }}
           path: ${{ runner.temp }}/updainium-publish-${{ github.run_id }}-${{ github.run_attempt }}

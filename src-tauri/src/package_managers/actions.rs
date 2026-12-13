@@ -21,6 +21,8 @@ pub struct NativeActionRequest {
     pub(super) expected_installed:Option<String>,
     pub(super) target:Option<String>,
     pub(super) options:Option<NativeOptions>,
+    pub(super) expected_revision:Option<String>,
+    pub(super) target_revision:Option<String>,
 }
 #[derive(Debug,Clone,Default,PartialEq,Eq,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
@@ -35,7 +37,7 @@ fn valid_channel(value:&str)->bool{
 }
 #[derive(Debug,Serialize)]
 #[serde(rename_all="camelCase")]
-pub struct NativeActionResult {outcome:&'static str,installed_version:Option<String>,message:String}
+pub struct NativeActionResult {outcome:&'static str,installed_version:Option<String>,message:String,completion_token:Option<String>}
 
 fn version_safe(value:&str)->bool{
     !value.is_empty()&&value.len()<=256&&value.as_bytes()[0].is_ascii_alphanumeric()&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b".+~:_-".contains(&b))
@@ -82,6 +84,12 @@ pub(super) fn observed(result:&QueryResult,identity:&Identity)->Result<Option<St
     if result.truncated{return Err("Package inventory is incomplete; the requested operation cannot be verified.".into());}
     let Some(row)=row else{return Ok(None);};
     row.version.as_ref().filter(|version|display_version(version)).cloned().map(Some).ok_or("Package version is unavailable.".into())
+}
+pub(super) fn observed_revision(result:&QueryResult,identity:&Identity)->Result<Option<String>,String>{
+    if !matches!(identity.manager.as_str(),"flatpak"|"snap"){return Ok(None);}
+    if result.truncated{return Err("Package revision inventory is incomplete.".into());}
+    let Some(row)=matching_row(result,identity)? else{return Ok(None);};
+    row.revision.as_ref().filter(|v|valid_revision(&identity.manager,v)).cloned().map(Some).ok_or("Package revision is unavailable.".into())
 }
 pub(super) fn needs_exact_observation(result:&QueryResult,identity:&Identity)->Result<bool,String>{
     let row=matching_row(result,identity)?;
@@ -144,6 +152,13 @@ fn conflicting_slot(left:&Identity,right:&Identity)->bool{
         _=>false,
     }
 }
+pub(super) fn valid_revision(manager:&str,value:&str)->bool{
+    match manager{
+        "flatpak"=>value.len()==64&&value.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)),
+        "snap"=>!value.starts_with('0')&&value.bytes().all(|b|b.is_ascii_digit())&&value.parse::<i64>().is_ok_and(|n|n>0),
+        _=>false,
+    }
+}
 fn history_target(request:&NativeActionRequest)->Option<&str>{
     match request.kind{Kind::Install=>request.options.as_ref().and_then(|v|v.install_version.as_deref()),Kind::Update=>request.target.as_deref(),Kind::Uninstall=>None}
 }
@@ -159,7 +174,7 @@ fn require_history_attempt(root:&serde_json::Value,request:&NativeActionRequest,
     let exact=|value:&serde_json::Value,expected:Option<&str>|match expected{Some(v)=>value.as_str()==Some(v),None=>value.is_null()};
     if matched.next().is_some()||entry["sourceId"].as_str()!=Some(request.source_id.as_str())||
         entry["sourceRef"].as_str()!=Some(source_ref.as_str())||entry["operation"].as_str()!=Some(request.kind.name())||
-        entry["outcome"]!="reconciliation-required"||!exact(&entry["from"],request.expected_installed.as_deref())||!exact(&entry["to"],history_target(request)){
+        entry["outcome"]!="reconciliation-required"||!exact(&entry["from"],request.expected_installed.as_deref())||!exact(&entry["to"],history_target(request))||!exact(&entry["fromRevision"],request.expected_revision.as_deref())||!exact(&entry["toRevision"],request.target_revision.as_deref()){
         return Err("Native operation attempt does not match the reviewed catalog action.".into());
     }
     Ok(())
@@ -178,6 +193,12 @@ fn approved_catalog(directory:&Path,request:&NativeActionRequest,attempt_id:&str
     crate::tracked_authority::native(row)?;
     if !super::valid_catalog_binding(row){return Err("Saved native package binding is inconsistent. Review the catalog again.".into());}
     let identity:Identity=serde_json::from_value(row["packageIdentity"].clone()).map_err(|_|"Invalid saved native identity.")?;
+    let revision_bound=request.kind==Kind::Update&&matches!(request.identity.manager.as_str(),"flatpak"|"snap");
+    if revision_bound{
+        let from=request.expected_revision.as_deref().filter(|v|valid_revision(&request.identity.manager,v)).ok_or("Missing reviewed installed revision.")?;
+        let to=request.target_revision.as_deref().filter(|v|valid_revision(&request.identity.manager,v)).ok_or("Missing reviewed target revision.")?;
+        if from==to||row["nativeInstalledRevision"].as_str()!=Some(from)||row["nativeTargetRevision"].as_str()!=Some(to){return Err("Reviewed package revision changed; refresh inventory.".into());}
+    }else if request.expected_revision.is_some()||request.target_revision.is_some(){return Err("Unexpected native revision evidence.".into());}
     let options:Option<NativeOptions>=serde_json::from_value(row["nativeOptions"].clone()).map_err(|_|"Invalid saved native options.")?;
     if sources.iter().any(|other|other["id"].as_str()!=Some(request.source_id.as_str())&&serde_json::from_value::<Identity>(other["packageIdentity"].clone()).is_ok_and(|other|conflicting_slot(&identity,&other))){return Err("Conflicting native installation identities are tracked. Resolve the duplicate or competing source entries first.".into());}
     if identity!=request.identity||options.unwrap_or_default()!=request.options.clone().unwrap_or_default(){return Err("Native identity or options changed. Review again.".into());}
@@ -190,7 +211,7 @@ fn approved_catalog(directory:&Path,request:&NativeActionRequest,attempt_id:&str
     }
     Ok(())
 }
-pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&str)->Result<NativeActionResult,String>{
+pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&str,release_transfer:impl FnOnce())->Result<NativeActionResult,String>{
     let mut arguments=args(&request)?;
     let _guard=ACTION.try_lock().map_err(|_|"Another native package operation is active.")?;
     super::journal::require_idle(directory)?;
@@ -198,7 +219,7 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
     let identity=&request.identity;
     let descriptor=adapters::contracts().get(&identity.manager).filter(|item|item.platform==std::env::consts::OS).ok_or("Package manager is unavailable on this platform.")?;
     let dirs=directories(std::env::var_os("PATH"),&descriptor.platform);
-    let executable=descriptor.executables.iter().find_map(|name|query::find_executable(name,&dirs).ok()).ok_or("Package manager executable is not available.")?;
+    let executable=if identity.manager.as_str()=="homebrew"{query::find_executable("brew",&dirs)?}else{descriptor.executables.iter().find_map(|name|query::find_executable(name,&dirs).ok()).ok_or("Package manager executable is not available.")?};
     let installed_inventory=inventory(identity,false)?;
     let before=observed(&installed_inventory,identity)?;
     if before!=request.expected_installed{return Err("Installed version changed. Refresh and review the operation again.".into());}
@@ -245,13 +266,13 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
         let reference=format!("app/{}/{}",identity.id,identity.variant.as_deref().ok_or("Missing Flatpak architecture and branch.")?);
         let old=query::flatpak_installed_commit(&executable,&identity.scope,&reference)?;
         let target=query::flatpak_update_commit(&executable,&identity.scope,&reference,&identity.source,request.target.as_deref().ok_or("Missing reviewed Flatpak version.")?)?;
-        if old==target{return Err("Flatpak commit already matches the candidate; refresh inventory.".into());}
+        if old==target||request.expected_revision.as_deref()!=Some(old.as_str())||request.target_revision.as_deref()!=Some(target.as_str()){return Err("Flatpak commits changed since review; refresh inventory.".into());}
         arguments.insert(1,format!("--commit={target}"));
         Some(target)
     }else if request.kind==Kind::Update&&identity.manager=="snap"{
         let old=query::snap_revision(&executable,&identity.id,before.as_deref().ok_or("Missing installed Snap version.")?,true)?;
         let target=query::snap_revision(&executable,&identity.id,request.target.as_deref().ok_or("Missing reviewed Snap version.")?,false)?;
-        if old==target{return Err("Snap revision already matches the candidate; refresh inventory.".into());}
+        if old==target||request.expected_revision.as_deref()!=Some(old.as_str())||request.target_revision.as_deref()!=Some(target.as_str()){return Err("Snap revisions changed since review; refresh inventory.".into());}
         arguments.push(format!("--revision={target}"));
         Some(target)
     }else{None};
@@ -276,22 +297,32 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
     #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
-    let pending=super::journal::PendingNative{schema:1,attempt_id:attempt_id.into(),source_id:request.source_id.clone(),
-        identity:identity.clone(),kind:request.kind,from:request.expected_installed.clone(),to:history_target(&request).map(str::to_owned)};
+    let pending=super::journal::PendingNative{schema:2,attempt_id:attempt_id.into(),source_id:request.source_id.clone(),
+        identity:identity.clone(),kind:request.kind,from:request.expected_installed.clone(),to:history_target(&request).map(str::to_owned),from_revision:request.expected_revision.clone(),to_revision:request.target_revision.clone(),process:None,exit_observed:false,started_at:Some(crate::external_store::now_ms()),verified_completion:None};
     let token=super::journal::begin(directory,&pending)?;
-    drop(settings_guard);
     let mut child=match command.spawn(){
         Ok(child)=>child,
         Err(_)=>{super::journal::clear(directory,&token)?;return Err("Could not start the native package manager.".into());}
     };
+    let process_token=super::journal::record_owned_child(directory,&token,&child);
+    drop(settings_guard);
+    // The durable native journal and ACTION guard now own mutation exclusion.
+    // The manager does not consume the direct installer cache. Let unrelated
+    // downloads and reviewed cache maintenance proceed while it runs.
+    if process_token.is_ok(){release_transfer();}
     let exit=match child.wait(){
         Ok(status)=>status,
-        Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native process started but its exit could not be observed. Check the manager and refresh inventory before retrying.".into()}),
+        Err(_)=>return Ok(NativeActionResult{completion_token:None,outcome:"reconciliation-required",installed_version:None,message:"The native process started but its exit could not be observed. Check the manager and refresh inventory before retrying.".into()}),
+    };
+    let token=match process_token{Ok(token)=>token,Err(_)=>return Ok(NativeActionResult{completion_token:None,outcome:"reconciliation-required",installed_version:None,message:"The native process exited, but its process identity could not be durably recorded. Review before retrying.".into()})};
+    let token=match super::journal::record_exit(directory,&token){
+        Ok(token)=>token,
+        Err(_)=>return Ok(NativeActionResult{completion_token:None,outcome:"reconciliation-required",installed_version:None,message:"The native process exited, but its exit evidence could not be durably recorded. Review before retrying.".into()}),
     };
     let after_inventory=inventory(identity,false);
     let after=match after_inventory.as_ref().map_err(|e|e.clone()).and_then(|result|observed(result,identity)){
         Ok(version)=>version,
-        Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native command exited, but the resulting package state could not be verified. Refresh before retrying.".into()}),
+        Err(_)=>return Ok(NativeActionResult{completion_token:None,outcome:"reconciliation-required",installed_version:None,message:"The native command exited, but the resulting package state could not be verified. Refresh before retrying.".into()}),
     };
     let matches=if identity.manager=="macports"{
         // MacPorts reports active variants on installed versions, but catalog
@@ -322,19 +353,22 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
     let repository_matches=rpm_target_repository.as_deref().is_none_or(|repo|after_inventory.as_ref().is_ok_and(|result|query::rpm_repository_observation(result,&identity.id,repo,false).is_ok())&&after.is_some());
     let slot_matches=!matches!(identity.manager.as_str(),"winget"|"msstore")||query::verify_winget_slot(&executable,&identity.manager,&identity.id,&identity.scope,after.as_deref()).is_ok();
     if exit.success()&&matches&&revision_matches&&repository_matches&&slot_matches{
-        if super::journal::clear(directory,&token).is_err(){
-            return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:after,message:"Package state was observed, but the operation journal could not be finalized. Review before retrying.".into()});
-        }
-        Ok(NativeActionResult{outcome:"completed",installed_version:after,message:"Native operation completed and package state was verified.".into()})
+        let completion_token=match super::journal::mark_verified(directory,&token,after.clone()){
+            Ok(token)=>token,
+            Err(_)=>return Ok(NativeActionResult{completion_token:None,outcome:"reconciliation-required",installed_version:after,message:"Package state was observed, but verified completion could not be persisted. Review before retrying.".into()}),
+        };
+        // Keep verified completion until the exact history attempt is committed.
+        // A dropped/expired IPC response must not erase the recovery evidence.
+        Ok(NativeActionResult{completion_token:Some(completion_token),outcome:"completed",installed_version:after,message:"Native operation completed and package state was verified.".into()})
     }else{
         let message=if exit.success(){"Native command exited successfully but the resulting package version differs from the approved operation."}else{"Native command reported a failure. Review the resulting package state and native manager permissions before retrying."};
-        Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:after,message:message.into()})
+        Ok(NativeActionResult{completion_token:None,outcome:"reconciliation-required",installed_version:after,message:message.into()})
     }
 }
 #[cfg(test)]
 mod tests{
     use super::*;
-    fn request()->NativeActionRequest{NativeActionRequest{source_id:"test".into(),identity:Identity{manager:"flatpak".into(),id:"org.example.App".into(),source:"flathub".into(),scope:"user".into(),variant:Some("x86_64/stable".into())},kind:Kind::Update,expected_installed:Some("1.0".into()),target:Some("2.0".into()),options:None}}
+    fn request()->NativeActionRequest{NativeActionRequest{source_id:"test".into(),identity:Identity{manager:"flatpak".into(),id:"org.example.App".into(),source:"flathub".into(),scope:"user".into(),variant:Some("x86_64/stable".into())},kind:Kind::Update,expected_installed:Some("1.0".into()),target:Some("2.0".into()),options:None,expected_revision:None,target_revision:None}}
     #[test]fn advertised_operation_matrix_matches_argument_planners(){
         let fixtures:Vec<serde_json::Value>=serde_json::from_str(include_str!("../../../tests/fixtures/native-identities.json")).unwrap();
         let mut checked=0;
@@ -348,7 +382,7 @@ mod tests{
                     let rpm=identity.manager=="dnf";
                     let macports=identity.manager=="macports";
                     let options=if matches!(identity.manager.as_str(),"apt"|"chocolatey"|"dnf")&&kind==Kind::Install{Some(NativeOptions{install_version:Some(if rpm{"0:2.0-1"}else{"1:2.0-1"}.into()),..Default::default()})}else{None};
-                    let request=NativeActionRequest{source_id:"test".into(),identity,kind,expected_installed:if kind==Kind::Install{None}else{Some(if rpm{"0:1.0-1"}else if macports{"1.0_0"}else{"1.0"}.into())},target:if kind==Kind::Update{Some(if rpm{"0:2.0-1"}else if macports{"2.0_0"}else{"2.0"}.into())}else{None},options};
+                    let request=NativeActionRequest{source_id:"test".into(),identity,kind,expected_installed:if kind==Kind::Install{None}else{Some(if rpm{"0:1.0-1"}else if macports{"1.0_0"}else{"1.0"}.into())},target:if kind==Kind::Update{Some(if rpm{"0:2.0-1"}else if macports{"2.0_0"}else{"2.0"}.into())}else{None},options,expected_revision:None,target_revision:None};
                     let result=args(&request);
                     assert_eq!(result.is_ok(),expected,"{}/{}/{}: {:?}",request.identity.manager,scope,kind.name(),result);
                     if let Ok(argv)=result{assert!(!argv.is_empty());assert!(!argv.iter().any(|arg|matches!(arg.as_str(),"--force"|"--nodeps"|"--allow-unauthenticated"|"--allow-downgrades")));}
@@ -361,16 +395,16 @@ mod tests{
     #[test]fn conflicting_native_ownership_never_proves_absence(){
         use super::super::query::Package;
         let identity=request().identity;
-        let row=Package{id:identity.id.clone(),version:Some("1.0".into()),source:Some("other".into()),scope:Some(identity.scope.clone()),variant:identity.variant.clone(),channel:None,repository:None};
+        let row=Package{id:identity.id.clone(),version:Some("1.0".into()),source:Some("other".into()),scope:Some(identity.scope.clone()),variant:identity.variant.clone(),channel:None,repository:None,revision:None};
         let result=QueryResult{manager:identity.manager.clone(),version:None,packages:vec![row],truncated:false};
         assert!(observed(&result,&identity).is_err());
         let mut identity=identity;
         identity.manager="scoop".into();identity.id="git".into();identity.source="main".into();identity.variant=None;
-        let row=Package{id:"Git".into(),version:Some("1.0".into()),source:Some("main".into()),scope:Some("machine".into()),variant:None,channel:None,repository:None};
+        let row=Package{id:"Git".into(),version:Some("1.0".into()),source:Some("main".into()),scope:Some("machine".into()),variant:None,channel:None,repository:None,revision:None};
         let result=QueryResult{manager:"scoop".into(),version:None,packages:vec![row],truncated:false};
         assert!(observed(&result,&identity).is_err());
         identity.manager="homebrew".into();identity.id="homebrew/core/git".into();identity.source="formula".into();identity.scope="prefix".into();
-        let row=Package{id:"other/tools/git".into(),version:Some("1.0".into()),source:Some("formula".into()),scope:Some("prefix".into()),variant:None,channel:None,repository:None};
+        let row=Package{id:"other/tools/git".into(),version:Some("1.0".into()),source:Some("formula".into()),scope:Some("prefix".into()),variant:None,channel:None,repository:None,revision:None};
         let result=QueryResult{manager:"homebrew".into(),version:None,packages:vec![row],truncated:false};
         assert!(observed(&result,&identity).is_err());
         let result=QueryResult{packages:vec![],..result};
@@ -378,7 +412,7 @@ mod tests{
     }
     #[test]fn incomplete_same_id_evidence_never_proves_absence(){
         let identity=Identity{manager:"winget".into(),id:"Vendor.App".into(),source:"winget".into(),scope:"user".into(),variant:None};
-        let row=query::Package{id:"vendor.app".into(),version:Some("1".into()),source:Some("winget".into()),scope:None,variant:None,channel:None,repository:None};
+        let row=query::Package{id:"vendor.app".into(),version:Some("1".into()),source:Some("winget".into()),scope:None,variant:None,channel:None,repository:None,revision:None};
         let result=|packages|QueryResult{manager:"winget".into(),version:None,packages,truncated:false};
         assert!(observed(&result(vec![row.clone()]),&identity).is_err());
         let other=query::Package{scope:Some("machine".into()),..row.clone()};
@@ -441,7 +475,7 @@ mod tests{
     }
     #[test]fn exact_observation_cannot_turn_a_matching_unknown_or_partial_row_into_absence(){
         let identity=Identity{manager:"winget".into(),id:"Vendor.App".into(),source:"winget".into(),scope:"user".into(),variant:None};
-        let row=|version:Option<&str>|query::Package{id:identity.id.clone(),version:version.map(str::to_owned),source:Some(identity.source.clone()),scope:Some(identity.scope.clone()),variant:None,channel:None,repository:None};
+        let row=|version:Option<&str>|query::Package{id:identity.id.clone(),version:version.map(str::to_owned),source:Some(identity.source.clone()),scope:Some(identity.scope.clone()),variant:None,channel:None,repository:None,revision:None};
         let inventory=|packages,truncated|QueryResult{manager:identity.manager.clone(),version:None,packages,truncated};
         let missing=inventory(vec![],false);
         for baseline in [inventory(vec![row(None)],false),inventory(vec![row(Some("1"))],true),inventory(vec![row(Some("2\n3"))],false)]{

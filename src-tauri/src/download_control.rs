@@ -2,11 +2,14 @@
 use super::{DownloadControl,open_regular_file};
 use futures_util::future::{select,Either};
 use sha2::{Digest,Sha256};
-use std::{fs,future::Future,io::{Read,Seek,SeekFrom},path::Path,sync::atomic::Ordering,time::Duration};
+use std::{fs,future::Future,io::{Read,Seek,SeekFrom},path::Path,sync::atomic::Ordering,time::{Duration,Instant}};
+use crate::download_budget::MAX_ASSET_BYTES;
+#[cfg(test)]use crate::download_budget::ActiveClock;
 
 #[derive(Clone,Copy)]
 pub(super) enum ControlAction{Pause,Resume,Cancel}
 impl DownloadControl{
+    pub(super) fn check_budget(&self)->Result<(),String>{self.clock.lock().map_err(|_|"Download clock unavailable.")?.check(Instant::now())}
     fn checked_sequence(value:u64)->Result<u64,String>{
         if value==0||value>9_007_199_254_740_991{return Err("Invalid download control sequence.".into());}Ok(value)
     }
@@ -28,21 +31,28 @@ impl DownloadControl{
             self.sequence.store(sequence,Ordering::SeqCst);
         }else if current!=0{return Ok(false);}
         if self.observed()=="cancelled"{return Ok(matches!(action,ControlAction::Cancel));}
+        let mut clock=self.clock.lock().map_err(|_|"Download clock unavailable.")?;
         match action{
-            ControlAction::Pause=>self.paused.store(true,Ordering::SeqCst),
-            ControlAction::Resume=>self.paused.store(false,Ordering::SeqCst),
-            ControlAction::Cancel=>{self.cancelled.store(true,Ordering::SeqCst);self.paused.store(false,Ordering::SeqCst);}
+            ControlAction::Pause=>{clock.pause(Instant::now());self.paused.store(true,Ordering::SeqCst);},
+            ControlAction::Resume=>{clock.resume(Instant::now());self.paused.store(false,Ordering::SeqCst);},
+            ControlAction::Cancel=>{clock.resume(Instant::now());self.cancelled.store(true,Ordering::SeqCst);self.paused.store(false,Ordering::SeqCst);}
         }
         Ok(true)
     }
 }
 
-pub(super) async fn transfer_or_cancel<T>(control:&DownloadControl,future:impl Future<Output=T>)->Option<T>{
-    if control.cancelled.load(Ordering::SeqCst){return None;}
-    let cancelled=async{while !control.cancelled.load(Ordering::SeqCst){tokio::time::sleep(Duration::from_millis(100)).await;}};
-    match select(Box::pin(cancelled),Box::pin(future)).await{
-        Either::Left(_)=>None,
-        Either::Right((value,_))=>if control.cancelled.load(Ordering::SeqCst){None}else{Some(value)},
+pub(super) async fn budgeted_transfer<T>(control:&DownloadControl,future:impl Future<Output=T>)->Result<Option<T>,String>{
+    control.check_budget()?;
+    let guard=async{
+        loop{
+            if control.cancelled.load(Ordering::SeqCst){return Ok(None);}
+            control.check_budget()?;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    match select(Box::pin(guard),Box::pin(future)).await{
+        Either::Left((result,_))=>result,
+        Either::Right((value,_))=>{control.check_budget()?;Ok(if control.cancelled.load(Ordering::SeqCst){None}else{Some(value)})}
     }
 }
 pub(super) async fn transfer_ready(control:&DownloadControl)->bool{
@@ -106,7 +116,7 @@ pub(super) fn reviewed_digest(path:&Path,expected_len:Option<u64>,max_len:Option
     Ok(review)
 }
 pub(super) fn controlled_digest(path:&Path,expected_len:Option<u64>,control:&DownloadControl)->Result<DigestReview,String>{
-    reviewed_digest(path,expected_len,None,||if control.cancelled.load(Ordering::SeqCst){Err("Download cancelled".into())}else{Ok(())})
+    reviewed_digest(path,expected_len,Some(MAX_ASSET_BYTES),||if control.cancelled.load(Ordering::SeqCst){Err("Download cancelled".into())}else{control.check_budget()})
 }
 /// Open before truncation and verify the actual handle. A resumable write
 /// requires a regular, single-link file and exact expected offset.
@@ -181,7 +191,7 @@ fn resume_range_checks_full_response_bounds(){
 mod tests{
     use super::*;
     use std::{fs,sync::{Arc,atomic::{AtomicBool,AtomicU64}}};
-    fn control()->DownloadControl{DownloadControl{cancelled:Arc::new(AtomicBool::new(false)),paused:Arc::new(AtomicBool::new(false)),sequence:Arc::new(AtomicU64::new(0))}}
+    fn control()->DownloadControl{DownloadControl{cancelled:Arc::new(AtomicBool::new(false)),paused:Arc::new(AtomicBool::new(false)),sequence:Arc::new(AtomicU64::new(0)),clock:Arc::new(std::sync::Mutex::new(ActiveClock::new(Instant::now())))}}
     #[test]
     fn readback_fence_prevents_delayed_commands_from_mutating(){
         let c=control();
@@ -256,7 +266,7 @@ mod tests{
             let control=control();
             let signal=control.clone();
             let task=tauri::async_runtime::spawn(async move{tokio::time::sleep(Duration::from_millis(10)).await;signal.cancelled.store(true,Ordering::SeqCst);});
-            let result=tokio::time::timeout(Duration::from_secs(2),transfer_or_cancel(&control,std::future::pending::<()>())).await.unwrap();
+            let result=tokio::time::timeout(Duration::from_secs(2),budgeted_transfer(&control,std::future::pending::<()>())).await.unwrap().unwrap();
             assert_eq!(result,None);task.await.unwrap();
         });
     }

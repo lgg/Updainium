@@ -189,6 +189,13 @@ pub struct GistSummary {
     public: bool,
 }
 
+#[derive(Serialize)]
+pub struct WrittenGist {
+    #[serde(flatten)]
+    gist:GistSummary,
+    revision:Option<String>,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct GistRevision {
     version: String,
@@ -414,10 +421,12 @@ async fn store_account(
     token: String,
     account: &Account,
     generation: u64,
+    admission: Option<crate::shutdown_gate::MutationLease>,
 ) -> Result<(), String> {
     let state = state.clone();
     let login = account.login.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=admission;
         let mut session = state
             .0
             .lock()
@@ -460,11 +469,12 @@ fn restore_saved_session(state: &GithubState) -> Result<Option<Account>, String>
 }
 
 #[tauri::command]
-pub async fn github_disconnect(state: State<'_, GithubState>) -> Result<(), String> {
+pub async fn github_disconnect(app:tauri::AppHandle,state: State<'_, GithubState>) -> Result<(), String> {
+    let admission=crate::admit_gui_mutation(&app)?;
     cancel_request(&state)?;
     wait_gist_idle().await?;
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || disconnect_session(&state))
+    tauri::async_runtime::spawn_blocking(move || {let _admission=admission;disconnect_session(&state)})
         .await
         .map_err(|_| "Could not remove GitHub credentials.".to_owned())?
 }
@@ -484,9 +494,11 @@ fn disconnect_session(state: &GithubState) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn github_connect_token(
+    app:tauri::AppHandle,
     state: State<'_, GithubState>,
     access_token: String,
 ) -> Result<Account, String> {
+    let admission=crate::admit_gui_mutation(&app)?;
     github_operation(&state, async {
         let access_token = access_token.trim().to_owned();
         if access_token.is_empty() || access_token.len() > 512 {
@@ -501,7 +513,7 @@ pub async fn github_connect_token(
             session.generation
         };
         let account = account(&access_token).await?;
-        store_account(&state, access_token, &account, generation).await?;
+        store_account(&state, access_token, &account, generation,Some(admission)).await?;
         Ok(account)
     })
     .await
@@ -622,6 +634,7 @@ pub async fn github_api_token_status(state: State<'_, ApiTokenState>) -> Result<
 
 #[tauri::command]
 pub async fn github_api_token_save(
+    app:tauri::AppHandle,
     state: State<'_, ApiTokenState>,
     access_token: String,
 ) -> Result<(), String> {
@@ -630,18 +643,15 @@ pub async fn github_api_token_save(
         return Err("Enter a valid GitHub token.".into());
     }
     verify_api_token(&token).await?;
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store_api_token(&state, token))
-        .await
-        .map_err(|_| "Could not save your GitHub token.".to_owned())?
+    let tokens=state.inner().clone();
+    let reviewed=token.clone();
+    crate::shared_catalog::change_global_credential(&app,state.inner(),Some(&reviewed),move||store_api_token(&tokens,token)).await
 }
 
 #[tauri::command]
-pub async fn github_api_token_clear(state: State<'_, ApiTokenState>) -> Result<(), String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || remove_api_token(&state))
-        .await
-        .map_err(|_| "Could not remove your GitHub token.".to_owned())?
+pub async fn github_api_token_clear(app:tauri::AppHandle,state: State<'_, ApiTokenState>) -> Result<(), String> {
+    let tokens=state.inner().clone();
+    crate::shared_catalog::change_global_credential(&app,state.inner(),None,move||remove_api_token(&tokens)).await
 }
 
 #[tauri::command]
@@ -873,7 +883,7 @@ pub async fn github_atomic_backup_available() -> Result<bool,String> {
 fn ensure_gist_private_consent(content:&str,allowed:bool)->Result<(),String>{
     let backup:Value=serde_json::from_str(content).map_err(|_|"Invalid backup JSON.")?;
     let sources=backup["sources"].as_array().ok_or("Backup catalog is missing.")?;
-    if !allowed&&sources.iter().any(|source|!source["privateProvider"].is_null()){
+    if !allowed&&sources.iter().any(|source|!source["privateProvider"].is_null()||source["privateCatalogOrigin"]==true){
         return Err("This backup contains private repository identities. Explicitly allow sharing them with this Gist, or export local JSON instead.".into());
     }
     Ok(())
@@ -881,36 +891,40 @@ fn ensure_gist_private_consent(content:&str,allowed:bool)->Result<(),String>{
 
 #[tauri::command]
 pub async fn github_write_backup(
+    app:tauri::AppHandle,
     state: State<'_, GithubState>,
     id: Option<String>,
     content: String,
     is_public: bool,
     expected_revision: Option<String>,
     allow_private_sources:Option<bool>,
-) -> Result<GistSummary, String> {
-    github_operation(&state, write_backup(&state,id,content,is_public,expected_revision,allow_private_sources==Some(true),None)).await
+) -> Result<WrittenGist, String> {
+    let admission=crate::admit_gui_mutation(&app)?;
+    github_operation(&state, write_backup(&state,id,content,is_public,expected_revision,allow_private_sources==Some(true),None,admission)).await
 }
 
 #[tauri::command]
-pub async fn github_sync_upload(app:tauri::AppHandle,state:State<'_,GithubState>,sync:State<'_,GistSyncRequest>,id:String,account_login:String,content:String,expected_revision:String,allow_private_sources:Option<bool>)->Result<GistSummary,String>{
+pub async fn github_sync_upload(app:tauri::AppHandle,state:State<'_,GithubState>,sync:State<'_,GistSyncRequest>,id:String,account_login:String,content:String,expected_revision:String,allow_private_sources:Option<bool>)->Result<WrittenGist,String>{
+    let admission=crate::admit_gui_mutation(&app)?;
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
     sync_operation(&sync,&state,async {
         if !login(&state)?.eq_ignore_ascii_case(&account_login){return Err("Gist synchronization account changed.".into());}
         validate_backup_size(&content)?;
         let digest=backup_content_digest(&content);
         let allowed=stored_sync_permission(&directory,&account_login,&id,Some((&expected_revision,&digest))).await?;
-        write_backup(&state,Some(id),content,false,Some(expected_revision),allowed&&allow_private_sources==Some(true),Some((&directory,&account_login))).await
+        write_backup(&state,Some(id),content,false,Some(expected_revision),allowed&&allow_private_sources==Some(true),Some((&directory,&account_login)),admission).await
     }).await
 }
 
-async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_public:bool,expected_revision:Option<String>,allow_private_sources:bool,sync_target:Option<(&Path,&str)>)->Result<GistSummary,String>{
+async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_public:bool,expected_revision:Option<String>,allow_private_sources:bool,sync_target:Option<(&Path,&str)>,admission:crate::shutdown_gate::MutationLease)->Result<WrittenGist,String>{
+    let admission=Arc::new(admission);
     let lease=Arc::new(crate::gist_git::WriteLease::acquire()?);
     let content_digest=backup_content_digest(&content);
     let content=outbound_backup(&content)?;
     ensure_gist_private_consent(&content,allow_private_sources)?;
     let token = token(&state)?;
     let body = gist_write_payload(&content, id.is_none().then_some(is_public));
-    let value = if let Some(id) = id {
+    let (value,revision) = if let Some(id) = id {
         gist_id(&id)?;
         let expected = expected_revision
             .as_deref()
@@ -936,8 +950,10 @@ async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_pub
         let owned_state=(*state).clone();
         let owned_target=sync_target.map(|(directory,account)|(directory.to_path_buf(),account.to_owned()));
         let worker_lease=lease.clone();
+        let worker_admission=admission.clone();
         let written = tauri::async_runtime::spawn_blocking(move || {
             let _lease=worker_lease;
+            let _admission=worker_admission;
             crate::gist_git::update(&owned_id,&owned_expected,&owned_token,&content,flag,||{
                 if self::token(&owned_state)?!=owned_token{return Err("GitHub account changed during backup.".into());}
                 if let Some((directory,account))=owned_target.as_ref(){
@@ -954,11 +970,14 @@ async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_pub
             return Err("Gist update was sent but the latest remote revision differs. Refresh before retrying.".into());
         }
         verify_no_interleaving(&updated, expected)?;
-        updated
+        revision_id(&written)?;
+        (updated,Some(written))
     } else {
-        api(&token, Method::POST, "/gists", Some(body)).await?
+        let created=api(&token, Method::POST, "/gists", Some(body)).await?;
+        let revision=created["history"][0]["version"].as_str().filter(|v|revision_id(v).is_ok()).map(str::to_owned);
+        (created,revision)
     };
-    summary(value)
+    Ok(WrittenGist{gist:summary(value)?,revision})
 }
 
 #[cfg(test)]
@@ -1136,7 +1155,7 @@ mod tests {
             &Account {
                 login: "alice".into(),
             },
-            0,
+            0, None
         ))
         .unwrap();
         drop(first);
@@ -1171,7 +1190,7 @@ mod tests {
             &Account {
                 login: "alice".into()
             },
-            0
+            0, None
         ))
         .is_err());
         assert!(credentials.load().unwrap().is_none());

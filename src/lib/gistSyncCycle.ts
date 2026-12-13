@@ -1,5 +1,6 @@
 import {observeSyncChange,type SyncConfig} from "./gistSyncConfig.ts";
-import {gistRevision,gistWritePaused} from "./gistSyncJournal.ts";
+import {gistDigest,gistRevision,gistWritePaused} from "./gistSyncJournal.ts";
+import {requireSyncPrivacy} from "./gistSyncPrivacy.ts";
 
 export function syncDecision(local:string,remote:string,base?:string):"synced"|"upload"|"review"|"incoming"|"conflict"{
   if(local===remote)return "synced";
@@ -17,7 +18,7 @@ export type SyncCycleDependencies={
   local:()=>Promise<string>;
   snapshot:()=>Promise<SyncSnapshot>;
   beginWrite:(content:string,revision:string)=>Promise<void>;
-  upload:(content:string,revision:string)=>Promise<void>;
+  upload:(content:string,revision:string)=>Promise<string>;
   hash:(content:string)=>Promise<string>;
   privateSources:(content:string)=>boolean;
 };
@@ -32,7 +33,7 @@ export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies,deb
     if(signedIn?.login.toLowerCase()!==config.login)throw new Error("Sign in to the selected GitHub account.");
     const content=await local();
     if(!active())return;
-    if(!config.allowPrivateSources&&privateSources(content))throw new Error("Private repository identities require separate Gist synchronization consent.");
+    requireSyncPrivacy(config.allowPrivateSources,content,privateSources);
     const localHash=await hash(content);
     if(!active())return;
     if(debounce){
@@ -42,12 +43,26 @@ export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies,deb
     const remote=await snapshot();
     if(!active())return;
     if(!gistRevision(remote.revision))throw new Error("Invalid Gist revision.");
-    if(!config.allowPrivateSources&&privateSources(remote.content))throw new Error("Private repository identities require separate Gist synchronization consent.");
+    requireSyncPrivacy(config.allowPrivateSources,remote.content,privateSources);
     const remoteHash=await hash(remote.content);
     if(!active())return;
     const decision=syncDecision(localHash,remoteHash,config.baselineHash);
     const checked=now();
-    if(decision==="synced")return {baselineHash:localHash,baselineRevision:remote.revision,pendingWrite:undefined,lastChecked:checked,lastSync:checked,status:"synced",failures:0,error:undefined};
+    if(decision==="synced"){
+      // A local edit while fetching the remote is not evidence that the
+      // current catalog matches it. Never establish an initial/paused
+      // baseline from a superseded local projection.
+      const currentContent=await local();
+      if(!active())return;
+      requireSyncPrivacy(config.allowPrivateSources,currentContent,privateSources);
+      const currentHash=await hash(currentContent);
+      if(!active())return;
+      if(currentHash!==localHash){
+        if(!config.baselineHash||gistWritePaused(config.status)||config.pendingWrite)return {status:"review",lastChecked:checked,failures:0,error:undefined};
+        return {status:"idle",lastChecked:checked,failures:0,error:undefined,...(gistDigest(currentHash)&&currentHash!==config.baselineHash?{pendingChange:{hash:currentHash,observedAt:now()}}:{})};
+      }
+      return {baselineHash:localHash,baselineRevision:remote.revision,pendingWrite:undefined,lastChecked:checked,lastSync:checked,status:"synced",failures:0,error:undefined};
+    }
     if(config.status==="writing"||config.pendingWrite)return {status:"review",pendingWrite:undefined,lastChecked:checked,failures:0,error:undefined};
     if(decision!=="upload")return {status:decision,lastChecked:checked,failures:0,error:undefined};
     if(gistWritePaused(config.status)||!gistRevision(config.baselineRevision))return {status:"review",lastChecked:checked,failures:0,error:undefined};
@@ -58,6 +73,7 @@ export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies,deb
     }
     const latest=await local();
     if(!active())return;
+    requireSyncPrivacy(config.allowPrivateSources,latest,privateSources);
     const latestHash=await hash(latest);
     if(!active())return;
     if(latestHash!==localHash)return {status:"idle",lastChecked:checked,failures:0,error:undefined,...(debounce?{pendingChange:{hash:latestHash,observedAt:now()}}:{})};
@@ -68,18 +84,29 @@ export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies,deb
     if(!active())return;
     const afterReview=await local();
     if(!active())return;
+    requireSyncPrivacy(config.allowPrivateSources,afterReview,privateSources);
     const afterReviewHash=await hash(afterReview);
     if(!active())return;
     if(afterReviewHash!==localHash)return {status:"idle",pendingWrite:undefined,lastChecked:now(),failures:0,error:undefined,...(debounce?{pendingChange:{hash:afterReviewHash,observedAt:now()}}:{})};
-    await upload(content,remote.revision);
+    const writtenRevision=await upload(content,remote.revision);
     if(!active())return;
+    if(!gistRevision(writtenRevision))throw Error("Gist write did not return an exact verified revision.");
     const confirmed=await snapshot();
     if(!active())return;
-    if(!config.allowPrivateSources&&privateSources(confirmed.content))throw Error("Private repository identities require separate Gist synchronization consent.");
+    requireSyncPrivacy(config.allowPrivateSources,confirmed.content,privateSources);
     const confirmedHash=await hash(confirmed.content);
     if(!active())return;
     if(!gistRevision(confirmed.revision)||confirmedHash!==localHash)return {status:"conflict",pendingWrite:undefined,lastChecked:checked,failures:0,error:undefined};
-    return {baselineHash:localHash,baselineRevision:confirmed.revision,pendingWrite:undefined,lastChecked:checked,lastSync:now(),status:"synced",failures:0,error:undefined};
+    if(confirmed.revision.toLowerCase()!==writtenRevision.toLowerCase())return {status:"review",pendingWrite:undefined,lastChecked:checked,failures:0,error:"Gist changed again after the verified write. Review the latest revision."};
+    const currentContent=await local();
+    if(!active())return;
+    const privateBlocked=!config.allowPrivateSources&&privateSources(currentContent);
+    const currentHash=await hash(currentContent);
+    if(!active())return;
+    const baseline={baselineHash:localHash,baselineRevision:confirmed.revision,pendingWrite:undefined,lastChecked:checked,lastSync:now(),failures:0};
+    if(privateBlocked)return {...baseline,status:"error",error:"Private repository identities require separate Gist synchronization consent."};
+    if(currentHash!==localHash)return {...baseline,status:"idle",error:undefined,...(gistDigest(currentHash)?{pendingChange:{hash:currentHash,observedAt:now()}}:{})};
+    return {...baseline,status:"synced",error:undefined};
   }catch(cause){
     if(!active())return;
     return {status:writeAttempted||gistWritePaused(config.status)||config.pendingWrite?"review":"error",pendingWrite:undefined,lastChecked:now(),failures:Math.min(10,(config.failures??0)+1),error:(cause instanceof Error?cause.message:String(cause)).slice(0,256)};

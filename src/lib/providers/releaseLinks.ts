@@ -1,15 +1,11 @@
 import type { Provider, Release, SourceReference } from "./types.ts";
 import { validReviewTag } from "../releaseReview.ts";
 
-function httpsUrl(value: string | undefined): URL | undefined {
-  if (!value) return undefined;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash ? url : undefined;
-  } catch {
-    return undefined;
-  }
-}
+import {httpsRepositoryUrl} from "../httpsRepositoryUrl.ts";
+
+// Release paths can append a percent-encoded tag to an already encoded repository.
+// Keep the raw backup identity budget separate from this bounded display URL.
+const httpsUrl=(value:unknown)=>httpsRepositoryUrl(value,16*1024);
 
 export function repositoryPageUrl(value: string): string | undefined {
   const url = httpsUrl(value);

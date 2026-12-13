@@ -1,52 +1,13 @@
-<!-- BEGIN UPDAINIUM SECURITY.MD V0.0.2 BLOCK -->
+# Security reporting for the maintained Updainium fork
 
-# Updainium Security
+This policy applies to the releases and source code of [lgg/Updainium](https://github.com/lgg/Updainium). Report suspected vulnerabilities through the repository's [private security advisory form](https://github.com/lgg/Updainium/security/advisories/new), where available. If private reporting is unavailable, contact the maintainer through their [GitHub profile](https://github.com/lgg) to arrange a private channel; do not post exploit details or secrets in a public issue.
 
-Updainium takes security seriously, particularly given its focus on privacy and anonymity. We welcome responsible vulnerability reports to maintain trust with our users.
+Include affected version, OS, reproduction steps, expected behavior, impact, and sanitized logs where appropriate. Never include API tokens, private repository credentials, personal paths or backup secrets. Reports about the original upstream project should go to that project's maintainers.
 
-## How to Report Vulnerabilities
+## Backup privacy
 
-We accept vulnerability reports responsibly. To protect your anonymity, we provide multiple channels:
+Public and secret GitHub Gists are both accessible to anyone with their URL. A secret Gist is unlisted, not an access-controlled private backup. Use local backups for sensitive data, review export contents before sharing, and keep credentials in the operating-system credential store. Do not rely on obscurity as access control.
 
-To report a security issue, please [open a security advisory](https://github.com/livrasand/Updainium/security/advisories/new) on GitHub with a detailed description of the issue, the steps you took to create the issue, affected versions, and, if known, mitigations for the issue.
+## Maintenance
 
-## What to Include in the Report
-- Clear description of the vulnerability.
-- Steps to reproduce it.
-- Potential impact.
-- Suggested mitigations (optional).
-
-## Response Timeline
-- Acknowledgment of receipt within 7 business days.
-- Status updates every 7-14 days.
-- Resolution of critical vulnerabilities within 30 days.
-
-## What NOT to Report via Public Issues
-- Do not create public issues for unconfirmed vulnerabilities.
-- Avoid discussing exploit details in public.
-- Do not use issues for general security inquiries.
-
-## Policies
-- No legal action will be taken against good-faith reports.
-- Anonymous reports may receive credit if requested (optional).
-- We adhere to standards such as [Responsible Disclosure](https://en.wikipedia.org/wiki/Responsible_disclosure).
-
-If you have questions, contact us anonymously.
-
-## Preferred Languages
-
-We prefer all communications to be in Spanish.
-
-## Gist Privacy
-
-GitHub Gists used for backups are **public by design**. Anyone with the gist URL can read the backup contents. Backup gists are not indexed by search engines but are accessible without authentication. To protect your data:
-
-- Use long, randomly generated gist URLs (GitHub does this automatically)
-- Do not share gist URLs publicly
-- Treat backup gists as publicly readable; do not store highly sensitive secrets in them
-
-If you need private backups, export your settings locally instead of using GitHub Gists.
-
-Thank you for helping keep Updainium secure.
-
-<!-- END UPDAINIUM SECURITY.MD BLOCK -->
+Security fixes are reviewed and tested before distribution. No guaranteed response or remediation timeframe is asserted by this policy.

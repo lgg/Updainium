@@ -1,6 +1,6 @@
 //! Optional native inventory. No broad disk scan and no repository guessing.
 use serde::Serialize;
-use std::{path::{Path,PathBuf},sync::{Mutex,OnceLock,Arc,atomic::{AtomicBool,Ordering}},time::{Instant,Duration},collections::BTreeMap};
+use std::{path::{Path,PathBuf},sync::{OnceLock,atomic::{AtomicBool,Ordering}},time::{Instant,Duration},collections::BTreeMap};
 const MAX_ROWS:usize=4096;
 #[cfg(target_os="linux")]
 mod desktop;
@@ -14,18 +14,8 @@ pub struct InstalledRow{id:String,name:String,scope:String,source:String,version
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct Inventory{rows:Vec<InstalledRow>,complete:bool,cancelled:bool,error:Option<String>}
-static ACTIVE:OnceLock<Mutex<Option<(String,Arc<AtomicBool>)>>>=OnceLock::new();
-fn active()->&'static Mutex<Option<(String,Arc<AtomicBool>)>>{ACTIVE.get_or_init(||Mutex::new(None))}
-struct Lease{flag:Arc<AtomicBool>}
-impl Lease{
-    fn acquire(id:String)->Result<Self,String>{
-        if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("Invalid installed inventory request.".into());}
-        let mut a=active().lock().map_err(|_|"Inventory registry unavailable.")?;
-        if a.is_some(){return Err("Another installed inventory is active.".into());}
-        let flag=Arc::new(AtomicBool::new(false));*a=Some((id,flag.clone()));Ok(Self{flag})
-    }
-}
-impl Drop for Lease{fn drop(&mut self){if let Ok(mut a)=active().lock(){*a=None;}}}
+static ACTIVE:OnceLock<crate::request_registry::SingleRequestRegistry>=OnceLock::new();
+fn active()->&'static crate::request_registry::SingleRequestRegistry{ACTIVE.get_or_init(Default::default)}
 struct Context<'a>{cancel:&'a AtomicBool,deadline:Instant}
 impl Context<'_>{
     fn check(&self)->Result<(),String>{if self.cancel.load(Ordering::Acquire){Err("Installed inventory cancelled.".into())}else if Instant::now()>=self.deadline{Err("Installed inventory timed out.".into())}else{Ok(())}}
@@ -62,7 +52,7 @@ fn unique_named_row<'a>(rows:&'a [InstalledRow],name:&str)->Option<&'a Installed
 }
 #[cfg(any(windows,target_os="macos"))]
 pub(crate) fn suggest_by_name(name:&str)->Result<Option<String>,String>{
-    let lease=Lease::acquire("name-identification".into())?;
+    let lease=active().start_internal()?;
     let ctx=Context{cancel:&lease.flag,deadline:Instant::now()+Duration::from_secs(30)};
     let (mut rows,complete)=scan(&ctx)?;
     if !complete{return Err("Native inventory incomplete; select the exact installation instead.".into());}
@@ -199,7 +189,7 @@ fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
 fn scan(_: &Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{Err("Use the existing native package manager inventory on Linux.".into())}
 #[cfg(windows)]
 pub(crate) fn resolve_windows_path(path:&Path)->Result<(String,String),String>{
-    let lease=Lease::acquire("installation-link".into())?;
+    let lease=active().start_internal()?;
     let ctx=Context{cancel:&lease.flag,deadline:Instant::now()+Duration::from_secs(30)};
     let (mut rows,complete)=scan(&ctx)?;
     mark_ambiguity(&mut rows,complete);
@@ -235,7 +225,7 @@ pub(crate) fn resolve_macos_path(path:&Path)->Result<(String,Option<String>,bool
 #[cfg(windows)]
 pub(crate) fn exact_signature_target(id:&str)->Result<(PathBuf,String),String>{
     crate::validate_identifier(id)?;
-    let lease=Lease::acquire("installed-signature".into())?;
+    let lease=active().start_internal()?;
     let ctx=Context{cancel:&lease.flag,deadline:Instant::now()+Duration::from_secs(30)};
     let (mut rows,complete)=scan(&ctx)?;
     mark_ambiguity(&mut rows,complete);
@@ -263,7 +253,7 @@ pub(crate) fn exact_signature_target(id:&str)->Result<(PathBuf,String),String>{
 #[derive(Clone)]
 pub(crate) struct SizeEvidence{pub id:String,pub bytes:Option<u64>,pub location:Option<String>}
 pub(crate) fn size_inventory(cancel:&AtomicBool,deadline:Instant)->Result<Vec<SizeEvidence>,String>{
-    let _lease=Lease::acquire("storage-size".into())?;
+    let _lease=active().start_internal()?;
     let ctx=Context{cancel,deadline};
     let (rows,complete)=scan(&ctx)?;
     if !complete||cancel.load(Ordering::Acquire){return Err("Native size inventory incomplete.".into());}
@@ -302,8 +292,9 @@ fn workspace_scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
 }
 #[tauri::command]
 pub async fn installed_inventory(request_id:String,workspace:Option<bool>)->Result<Inventory,String>{
-    let lease=Lease::acquire(request_id)?;
+    let lease=active().start(request_id)?;
     let flag=lease.flag.clone();
+    let _cancel_on_drop=crate::request_registry::CancelOnDrop(flag.clone());
     let worker=tauri::async_runtime::spawn_blocking(move||{
         let ctx=Context{cancel:&lease.flag,deadline:Instant::now()+Duration::from_secs(30)};
         let (mut rows,complete,error)=match if workspace==Some(true){workspace_scan(&ctx)}else{scan(&ctx)}{Ok((rows,complete))=>(rows,complete,None),Err(e)=>(vec![],false,Some(e))};
@@ -311,6 +302,8 @@ pub async fn installed_inventory(request_id:String,workspace:Option<bool>)->Resu
         let complete=complete&&ctx.check().is_ok();
         mark_ambiguity(&mut rows,complete&&!cancelled);
         rows.sort_by(|a,b|a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)).then(a.scope.cmp(&b.scope)));
+        let cancelled=lease.flag.load(Ordering::Acquire);
+        if cancelled{mark_ambiguity(&mut rows,false);}
         Inventory{rows,complete:complete&&!cancelled,cancelled,error}
     });
     match tokio::time::timeout(Duration::from_secs(32),worker).await{
@@ -323,8 +316,7 @@ pub async fn installed_inventory(request_id:String,workspace:Option<bool>)->Resu
 }
 #[tauri::command]
 pub fn cancel_installed_inventory(request_id:String)->Result<bool,String>{
-    let a=active().lock().map_err(|_|"Inventory registry unavailable.")?;
-    if let Some((id,flag))=&*a{if id==&request_id{flag.store(true,Ordering::Release);return Ok(true);}}Ok(false)
+    active().cancel(&request_id)
 }
 #[cfg(test)]mod tests{use super::*;
 #[test]fn parses_only_exact_executable_icons(){assert_eq!(icon_path(r#""C:\App Files\App.exe",0"#).as_deref(),Some(r"C:\App Files\App.exe"));assert_eq!(icon_path(r"C:\App.exe,-1").as_deref(),Some(r"C:\App.exe"));assert!(icon_path(r"%ProgramFiles%\App.exe").is_none());assert!(icon_path(r#""C:\App.exe" --run"#).is_none());}

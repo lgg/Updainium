@@ -28,7 +28,7 @@ Recheck at 727723c7be44965cef21dfb625db75079c5f22c4: executed pure functions ext
 
 Additional audit findings: (A02 medium) prerelease channel ranking was incorrectly embedded in both direct-version comparators, contradicting semantic lexical precedence (beta vs canary); removed from comparison only, preserving opt-in channel selection. Shared frontend/Rust fixture covers both ordering and explicit eligibility. (A05 medium) GUI durable automatic claims could be created with missing release success, a legacy-equivalent skip or manual-only policy even though native execution would refuse; now claims require explicit success, shared skip gate, time eligibility and string asset identity. Native authorization unchanged. (A07 low) OS catalog notification rejection was silently swallowed after claim persistence; now surfaced with generic error and no duplicate retry or private detail. Regression fixtures added. Native/full test execution pending.
 
-Release readiness source work: synchronized v2.0.1 in all five manifests/locks; schema 3 exact parent/base; verified job outputs tree, independent ZIP and checksum digests; only approved Windows runner, single package build, extracted CLI checks, bounded pinned Ghost fixture; merge before immutable tag/publication, exact merged tree and two parents, retry after auto-deleted branch, stable readback. Current master is an ancestor and repository allows merge commits with automatic branch deletion; PR still draft. No request commit or CI. Four mocked release gate tests passed in isolated JS (custom assertion harness, not Node test runner). Added workflow structure/version fixtures and current verification guide. Full gate remains unexecuted; GitHub token/repository protection and actual runner availability must be checked before authorized request.
+Release readiness source work: synchronized v2.0.1 in all five manifests/locks; schema 3 exact parent/base; verified job outputs tree, independent ZIP and checksum digests; GitHub-hosted Windows runner, single package build, extracted CLI checks, bounded pinned Ghost fixture; merge before immutable tag/publication, exact merged tree and two parents, retry after auto-deleted branch, stable readback. Current master is an ancestor and repository allows merge commits with automatic branch deletion; PR still draft. No request commit or CI. Four mocked release gate tests passed in isolated JS (custom assertion harness, not Node test runner). Added workflow structure/version fixtures and current verification guide. Full gate remains unexecuted; GitHub token/repository protection and actual runner availability must be checked before authorized request.
 
 ## Current continuation checkpoint — 97aab6bc32afbf963bfb8d8ec49a2cd33ee1400a
 
@@ -43,7 +43,7 @@ Targeted source review extended across all eight areas. This is not a full seman
 | 5 | automaticConsent.ts, automaticUpdates.ts, automationPolicy.ts, automatic_updates.rs, automation_runner.rs, sourceAuthorization.ts; A05 fixed in 96e9bd4; durable attempt regressions. | Integrated claim/cancellation/GUI and native execution. |
 | 6 | settings.svelte.ts, external_store.rs, backup.rs, backup.ts, appearanceModel.ts; revision and backup paths inspected. | Full restore/rollback and settings integration. |
 | 7 | sharedCatalogStore.ts, catalogNotifications.ts, themePreview.ts, plugin_import.rs, registry.ts; A07 fixed in 96e9bd4; notification rejection fixture. | Integrated catalog/theme and native plugin checks. |
-| 8 | release-gate.mjs, publisher, workflow, manifests, release documentation; 3ce0ca56, c70fa566, 97aab6bc. | Final authorized self-hosted run, exact merge and actual publication. |
+| 8 | release-gate.mjs, publisher, workflow, manifests, release documentation; 3ce0ca56, c70fa566, 97aab6bc. | Final authorized GitHub-hosted Windows run, exact merge and actual publication. |
 
 Recheck of exact committed files at 97aab6bc32afbf963bfb8d8ec49a2cd33ee1400a: all four mocked release gate cases and the workflow/manifest invariant case passed (5/5), using isolated JavaScript with a custom assertion harness and exact GitHub file contents; this is not the Node test runner or Windows CI. No release request mutation, PR readiness change, or CI authorization in this continuation. No claim that all high/critical issues are resolved. Existing traceability remains unchanged pending complete evidence.
 
@@ -108,3 +108,55 @@ Remaining specific evidence matrix:
 - 18-110: remaining whole-project semantic audit sign-off and integrated exact candidate evidence. Previous targeted coverage must not be confused with comprehensive sign-off; no new known defect from this pass remains unfixed.
 
 Final CI preflight: exact PR base remains ff25c8e8bf5f177e4aa0315e9862901906ecf8e1 and candidate branch is synchronized. Current runner status could not be verified: GitHub connector rejects /actions/runners; an agent-opened BrowserOS GitHub settings page returned logged-out 404. Browser tabs opened for the check were closed. No attempt to sign in or change runner settings. Local git clone still fails DNS and Cargo is unavailable. The release request remains unchanged; no CI authorization or launch. Final release requires the explicit owner authorization and runner availability in #18/RELEASE.md. No claim that all remaining integrated acceptance or full source review is complete.
+
+
+## Audit #29 reconciliation — exact source checkpoint 771f574
+
+The preceding source checkpoint reports are historical and do not establish acceptance of the current branch. [Audit remediation matrix](audit-remediation-29.md) now records all 109 findings, including the 57 previously undocumented commits after ca39916 and 18 subsequent source/test commits. A15 is a documentation/evidence criterion. 109 findings have recorded work, **zero have final acceptance**; no issue closure, merge or publication. The 115-row inherited matrix remains 92 source-implemented, 2 resolved conditional, 8 missing/evidence and 13 owner-dependent native rows. The traceability overlay records all 39 child criteria for #12/#13/#22/#23/#26 separately.
+
+| Audit area | Targeted source recheck / new evidence | Remaining gate |
+|---|---|---|
+| Provider/network/security | A20 scoped device-local private cache, credential disappearance invalidation (46e11d6) | Native transport/restart/revocation/cancellation and platform protection |
+| Versions/identity/library/CLI | A43 exact Flatpak/Snap revisions, headless parity (479e031), status contradictions (d678940); A67 CLI receipt; A27 redaction (738a19f) | Actual CLI/native delivery and mutation; history/provenance presentation |
+| Portable/installer transactions | A31 readiness binding and guarded old-package rollback (0e62379), A36 durable login outcome | Real GUI/process interruption, locked files, startup with reviewed user data |
+| Native inventory/startup | A41 process identity, A26 bounded Windows retries (771f574), A42 independent transfer lane and mutation interlock | Stalled manager integration, concurrent GUI/headless, platform and descendant-process acceptance |
+| Queues/automation/UI | A74 tray protection after native transfer handoff; A88 scoped shared controls | Whole-app runtime ownership and all-route actual GUI evidence |
+| Settings/backup/sync | Separate private catalog origin from release authentication, retained in editor/restore, Gist private detection | Full backup/Gist redaction, migration and recovery suite |
+| Catalog/theme trust | Mixed auth fixture (1af0eda), private snapshot and scope; previous theme cancellation and safe appearance | Catalog schema/docs auth parity, full catalog/theme contract and integration tests |
+| Site/release/CI | JS coverage artifact step, early-exit/rollback fixtures, updated matrix | Whole-tree semantic recheck, native coverage baseline, full candidate CI, actual live Pages and exact release verification |
+
+**Executed evidence:** Node 22.16: 26/26 isolated checks of extracted native revision-state functions from packageIdentity.ts blob 8534f293481efac7e0eafa5180e83211cd7af561. Exact dependency blob hashes d600b73d4932a684f135d792ebb11aa856c58602 and 255e5f115547601e0aa2458e25f9ae4877418b85 verified. Standalone strict TypeScript passed. This is not a full repository test, Svelte or Rust build. New native and frontend repository fixtures remain unexecuted. Local checkout retry failed DNS; Cargo unavailable. No intermediate CI dispatched. Full audit exit criteria remain unmet; do not mark #29 or #18 complete.
+
+### Targeted recheck after 8d41972 (source checkpoint 68a77be)
+
+- A07 queues/automation: new boundedObservation module tested on exact Git blobs (4/4, standalone strict TypeScript passed); installer watcher stops on timeout without another query. Native operation is not forcibly cancelled; app-lifetime/restart integration remains outstanding.
+- A41 native recovery: macOS process creation identity and separate durable observed-exit phase; journal token changes invalidate stale recovery acknowledgment. Native tests added but unexecuted.
+- A67 CLI: aligned claim deadline with caller budget, unique stages and bounded safe stale-stage pruning; native delivery integration pending.
+- A74 lifecycle: window-close/tray/runtime exit share transfer, native manager, startup and settings interlocks; localized blocker notice. Full shutdown admission and frontend save drain still open.
+
+This is a targeted implementation/recheck, not the whole-project final acceptance. The 109 finding dispositions remain partial and the inherited roadmap classification remains 94/115 source/decision. Local GitHub DNS and unavailable Rust toolchain prevent a full local run; no intermediate remote CI dispatched.
+
+
+## Windows audit gate — verified 2026-12-13
+
+[Run 49057829073](https://github.com/lgg/Updainium/actions/runs/49057829073), request HEAD `84c64421c3db55d84443cdef293061059feb55fa`, exact source candidate `07fe9b21db6ec9dda478c84bf690d1c6144fecc1`. All nine jobs completed successfully on the authorized GitHub-hosted Windows 2022 workflow. This supersedes historical statements that the consolidated Windows build/tests were unexecuted; it does not supersede unrelated outstanding acceptance criteria.
+
+- Frontend typecheck and JavaScript: 787/787 passed, 0 failed, 0 skipped. Reported aggregate instrumented coverage: lines 93.19%, branches 87.92%, functions 91.38%. [Coverage artifact](https://github.com/lgg/Updainium/actions/runs/49057829073/artifacts/16652741073).
+- Native Rust: 361/361 passed, 0 failed/ignored. [Native coverage artifact](https://github.com/lgg/Updainium/actions/runs/49057829073/artifacts/16652124655).
+- Windows x64 compiled once, then packaged without recompilation. [Verified portable ZIP artifact](https://github.com/lgg/Updainium/actions/runs/49057829073/artifacts/16652628768); inner ZIP SHA-256 `78d875e22fc05b1885d3eb585b77ae2df88709b91d3204596f1e65cf97cc8627`. Outer Actions artifact digest is distinct.
+- All exact-ZIP integration suites passed: [CLI](https://github.com/lgg/Updainium/actions/runs/49057829073/job/150905983090), [Ghost](https://github.com/lgg/Updainium/actions/runs/49057829073/job/150905983046), [Portable](https://github.com/lgg/Updainium/actions/runs/49057829073/job/150905983083), [Reclaim](https://github.com/lgg/Updainium/actions/runs/49057829073/job/150905983033). Ghost v4.6.6 actual archive verified/extracted (210 files); no downloaded executable launched.
+- Earlier failures were resolved with current-user ownership in newly created private staging and relocation trees, correct CLI exit-status assertions, and test fixtures that retain original NTFS descriptors rather than rewriting inherited ACLs. Final Portable includes same-volume legacy-promotion fixture and explicit unchanged-package ACL assertions. No relaxation of explicit/shared/protected ACL rejection or exact metadata checks.
+
+### Reconciliation of remaining roadmap criteria (Windows automated evidence versus acceptance)
+
+| Criterion | New verified evidence | Remaining boundary |
+|---|---|---|
+| 9-04 | Native archive tests, actual pinned Ghost ZIP, complete Windows portable and reclaim integration passed | Windows automated gate satisfied; other platform archive methods not established by this run |
+| 14-05 | Full configured JS and Windows native backup regression suites executed | Manual installed-application backup/restore and other platform behavior not established |
+| 15-05 | Full configured JS Gist and Windows native suites executed, including canonical/selection and sync policy evidence | Live authenticated GitHub/device integration not established |
+| 18-89 / 18-96 | Full Windows native and JS inventory/startup test suites executed | Real installed GUI, manager/service/device acceptance remains separate |
+| 18-68 | Site-related tests included in green JS run | Live published Pages, exact public download and browser behavior not established |
+| 10-05 | Full JS suite including release links passed | Actual mounted Windows WebView keyboard/theme/accessibility acceptance not established |
+| 18-110 / A15 / A38 | Exact candidate Windows compile, both coverage reports and all four ZIP integrations successful | Full per-finding semantic acceptance, process-level self-update and GUI/performance evidence not inferred from test totals |
+
+Windows automated CI gate: **passed**. Overall audit and inherited roadmap: **not fully accepted**. Historical 109 findings and 115-row classifications cannot all be closed from a green CI alone; no unsupported promotion of counts. The 13 owner-dependent native rows and unmet manual/live criteria remain open. No new build, retry, merge, or release was initiated by this evidence-only checkpoint. The tested source SHA remains the candidate named above, not this subsequent documentation commit.

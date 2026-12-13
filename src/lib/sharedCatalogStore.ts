@@ -1,5 +1,6 @@
 import {invoke} from "@tauri-apps/api/core";
-import {catalogNotificationClaim,deliverCatalogNotification} from "./catalogNotifications.ts";
+import {guiShutdown} from "./guiShutdown.ts";
+import {catalogNotificationClaim,deliverCatalogNotification,nextNotificationIntent,type NotificationIntent} from "./catalogNotifications.ts";
 import {getSettings,isSettingsFileValid,updateSettings} from "./settings.svelte";
 import {catalogLocation,diffCatalog,localSubscriptions,locationKey,nextRefresh,parseCatalog,MAX_SUBSCRIPTIONS,type Location,type Catalog,type Subscription,type CatalogCredentialRef} from "./sharedCatalog.ts";
 
@@ -11,6 +12,8 @@ function rememberDiff(location:Location,scope:string|undefined,diff:ReturnType<t
 export type CatalogPreview={catalog:Catalog;stale:boolean;warning?:string;credentialScope?:string;credentialRef?:CatalogCredentialRef;allowOffline?:boolean;diff?:ReturnType<typeof diffCatalog>;newDiff?:ReturnType<typeof diffCatalog>};
 export async function fetchCatalog(location:Location,requestId:string,expectedScope?:string,credentialRef?:CatalogCredentialRef,allowOffline=false,expectedCatalogId?:string):Promise<CatalogPreview>{
   if(active)throw Error("Another catalog refresh is active.");
+  const release=guiShutdown.acquire();
+  if(!release)throw Error("Application shutdown is pending.");
   active=requestId;cancelled=false;
   try{
     const reply=await invoke<{body:string;notModified:boolean;stale:boolean;warning?:string|null;credentialScope?:string|null;previousBody?:string|null;needsAcceptance?:boolean}>("fetch_shared_catalog",{location:catalogLocation(location),requestId,expectedScope,credentialRef,allowOffline});
@@ -23,7 +26,13 @@ export async function fetchCatalog(location:Location,requestId:string,expectedSc
     if(cancelled)throw Error("Catalog refresh cancelled.");
     if(newDiff)rememberDiff(location,scope,newDiff);
     return {catalog,diff,newDiff,stale:reply.stale===true,warning:reply.warning??undefined,credentialScope:reply.credentialScope??undefined,credentialRef:location.kind==="github"&&credentialRef==="dedicated"?credentialRef:undefined,allowOffline:location.kind==="github"&&allowOffline};
-  }catch(e){if(location.kind==="github"&&/credential|reauthorize|access denied/i.test(String(e)))forgetCatalogDiff(location);throw e;}finally{if(active===requestId)active=null;}
+  }catch(e){
+    // Retire rejected, malformed or cancelled previews as well as accepted ones.
+    // Keep the frontend lease until the native cancellation settles.
+    try{await invoke("cancel_shared_catalog",{requestId});}catch(cancelError){console.error("Catalog preview retirement failed",cancelError);}
+    if(location.kind==="github"&&/credential|reauthorize|access denied/i.test(String(e)))forgetCatalogDiff(location);
+    throw e;
+  }finally{if(active===requestId)active=null;release();}
 }
 export async function cancelCatalog(requestId:string):Promise<void>{if(active===requestId){cancelled=true;await invoke("cancel_shared_catalog",{requestId});}}
 export async function saveSubscription(location:Location,preview:CatalogPreview,intervalHours=24){
@@ -35,7 +44,7 @@ export async function saveSubscription(location:Location,preview:CatalogPreview,
     const old=rows.find(r=>locationKey(r.location)===key);
     if(!old&&rows.length>=MAX_SUBSCRIPTIONS)throw Error("Subscription limit reached.");
     if(old?.catalogId&&old.catalogId!==catalog.id)throw Error("Catalog identity changed; unsubscribe and review a new subscription.");
-    const row:Subscription={location,notifyNew:old?.notifyNew,notifiedRevision:old?.credentialScope===preview.credentialScope?old?.notifiedRevision:undefined,credentialRef:preview.credentialRef,allowOffline:preview.allowOffline,catalogId:catalog.id,credentialScope:location.kind==="github"?preview.credentialScope:undefined,paused:old?.credentialScope!==preview.credentialScope?true:old?.paused??true,intervalHours:old?.intervalHours??intervalHours,checkedAt:Date.now(),attemptAt:Date.now(),catalog:location.kind==="public"?catalog:undefined};
+    const row:Subscription={location,notifyNew:old?.notifyNew,notifiedRevision:old?.credentialScope===preview.credentialScope?old?.notifiedRevision:undefined,notificationIntent:old?.credentialScope===preview.credentialScope?old?.notificationIntent:undefined,credentialRef:preview.credentialRef,allowOffline:preview.allowOffline,catalogId:catalog.id,credentialScope:location.kind==="github"?preview.credentialScope:undefined,paused:old?.credentialScope!==preview.credentialScope?true:old?.paused??true,intervalHours:old?.intervalHours??intervalHours,checkedAt:Date.now(),attemptAt:Date.now(),catalog:location.kind==="public"?catalog:undefined};
     return {...current,plugins:{...current.plugins,sharedCatalogs:localSubscriptions([...rows.filter(r=>locationKey(r.location)!==key),row])}};
   });
 }
@@ -45,11 +54,22 @@ export async function changeSubscription(location:Location,change:{paused:boolea
     const rows=localSubscriptions(current.plugins.sharedCatalogs);
     if(!rows.some(r=>locationKey(r.location)===key))throw Error("Subscription no longer exists.");
     if(change&&(!Number.isInteger(change.intervalHours)||change.intervalHours<1||change.intervalHours>720))throw Error("Use an interval of 1–720 hours.");
-    const next=change?rows.map(r=>locationKey(r.location)===key?{...r,notifyNew:change.notifyNew??r.notifyNew,paused:change.paused||r.location.kind==="github"&&!r.credentialScope,intervalHours:change.intervalHours,attemptAt:Date.now()}:r):rows.filter(r=>locationKey(r.location)!==key);
+    const next=change?rows.map(r=>locationKey(r.location)===key?{...r,notifyNew:change.notifyNew??r.notifyNew,notificationIntent:change.notifyNew===false?undefined:r.notificationIntent,paused:change.paused||r.location.kind==="github"&&!r.credentialScope,intervalHours:change.intervalHours,attemptAt:Date.now()}:r):rows.filter(r=>locationKey(r.location)!==key);
     return {...current,plugins:{...current.plugins,sharedCatalogs:next}};
   });
 }
-export async function refreshSubscription(reviewed:Subscription,requestId:string,valid:()=>boolean=()=>true,notify?:(count:number)=>Promise<void>):Promise<CatalogPreview>{
+type NotificationDelivery={allowed:()=>Promise<boolean>;send:(count:number)=>Promise<void>};
+const refreshingSubscriptions=new Set<string>();
+export async function refreshSubscription(reviewed:Subscription,requestId:string,valid:()=>boolean=()=>true,notify?:NotificationDelivery):Promise<CatalogPreview>{
+  const key=locationKey(reviewed.location);
+  if(refreshingSubscriptions.has(key))throw Error("This subscription is already being refreshed.");
+  return guiShutdown.track(async()=>{
+    refreshingSubscriptions.add(key);
+    try{return await refreshSubscriptionInner(reviewed,requestId,valid,notify);}
+    finally{refreshingSubscriptions.delete(key);}
+  });
+}
+async function refreshSubscriptionInner(reviewed:Subscription,requestId:string,valid:()=>boolean,notify?:NotificationDelivery):Promise<CatalogPreview>{
   const key=locationKey(reviewed.location);
   const original=JSON.stringify(reviewed);
   let result:CatalogPreview|undefined,problem:string|undefined;
@@ -63,7 +83,7 @@ export async function refreshSubscription(reviewed:Subscription,requestId:string
   const now=Date.now();
   const fresh=result&&!result.stale?result.catalog:undefined;
   const actualDiff=fresh&&reviewed.catalog&&reviewed.catalog.id===fresh.id?diffCatalog(reviewed.catalog,fresh):result?.newDiff;
-  const claim=notify&&fresh?await catalogNotificationClaim({enabled:reviewed.notifyNew===true,fresh:true,added:actualDiff?.added??[],catalog:fresh,previous:reviewed.notifiedRevision}):undefined;
+  const claim=fresh?await catalogNotificationClaim({enabled:reviewed.notifyNew===true,fresh:true,added:actualDiff?.added??[],catalog:fresh,previous:reviewed.notifiedRevision}):undefined;
   await updateSettings(current=>{
     if(!valid())throw Error("Catalog refresh cancelled.");
     const rows=localSubscriptions(current.plugins.sharedCatalogs);
@@ -74,23 +94,48 @@ export async function refreshSubscription(reviewed:Subscription,requestId:string
     if(result&&diff?.metadata){result.diff=diff;rememberDiff(reviewed.location,reviewed.credentialScope,diff);}
     const identityChanged=!!problem&&/Publisher changed catalog identity/.test(problem);
     const authorizationLost=row.location.kind==="github"&&!!problem&&/credential changed|reauthorize|access denied|Configure an authorized GitHub API token/i.test(problem);
-    const updated:Subscription={...row,notifiedRevision:claim?.revision??row.notifiedRevision,paused:identityChanged||authorizationLost||row.paused,credentialScope:authorizationLost?undefined:row.credentialScope,attemptAt:now,error:problem,
+    const updated:Subscription={...row,notificationIntent:authorizationLost||identityChanged?undefined:nextNotificationIntent(row.notificationIntent,claim),paused:identityChanged||authorizationLost||row.paused,credentialScope:authorizationLost?undefined:row.credentialScope,attemptAt:now,error:problem,
       ...(fresh?{checkedAt:now,catalogId:fresh.id,catalog:row.location.kind==="public"?fresh:undefined,changes:diff?.metadata?{added:diff.added.length,removed:diff.removed.length,changed:diff.changed.length}:row.changes}:{}),
     };
     return {...current,plugins:{...current.plugins,sharedCatalogs:localSubscriptions(rows.map(r=>locationKey(r.location)===key?updated:r))}};
   });
-  if(claim&&valid()&&notify)await deliverCatalogNotification(claim,notify);
+  if(valid()&&notify&&fresh){
+    const row=localSubscriptions(getSettings().plugins.sharedCatalogs).find(r=>locationKey(r.location)===key);
+    const intent=row?.notificationIntent;
+    if(row&&intent?.state==="pending"&&row.notifyNew===true){
+      if(!await notify.allowed())throw Error("Catalog notification is pending: system permission is unavailable.");
+      const binding=JSON.stringify(row);
+      const change=async(expected:NotificationIntent,next:NotificationIntent|undefined,handedOff=false)=>{
+        await updateSettings(current=>{
+          const rows=localSubscriptions(current.plugins.sharedCatalogs);
+          const latest=rows.find(r=>locationKey(r.location)===key);
+          if(!latest||!latest.notifyNew||latest.credentialScope!==row.credentialScope||
+             JSON.stringify(latest.notificationIntent)!==JSON.stringify(expected)||
+             (!handedOff&&JSON.stringify(latest)!==binding)||(!handedOff&&!valid()))throw Error("Catalog notification review changed.");
+          const updated={...latest,notificationIntent:next,notifiedRevision:handedOff?expected.revision:latest.notifiedRevision};
+          return {...current,plugins:{...current.plugins,sharedCatalogs:localSubscriptions(rows.map(r=>locationKey(r.location)===key?updated:r))}};
+        });
+      };
+      const dispatch:NotificationIntent={...intent,state:"uncertain"};
+      await change(intent,dispatch);
+      if(!valid())throw Error("Catalog notification dispatch requires review.");
+      const current=localSubscriptions(getSettings().plugins.sharedCatalogs).find(r=>locationKey(r.location)===key);
+      if(!current?.notifyNew||current.credentialScope!==row.credentialScope||JSON.stringify(current.notificationIntent)!==JSON.stringify(dispatch))throw Error("Catalog notification review changed.");
+      await deliverCatalogNotification(dispatch,notify.send);
+      await change(dispatch,undefined,true);
+    }
+  }
   if(!result)throw Error(problem??"Catalog refresh failed.");
   return result;
 }
-export function startCatalogScheduler(onError:(error:unknown)=>void,notify?:(count:number)=>Promise<void>):()=>void{
+export function startCatalogScheduler(onError:(error:unknown)=>void,notify?:NotificationDelivery):()=>void{
   let disposed=false,requestId:string|null=null,timer:ReturnType<typeof setTimeout>|undefined;
   const tick=async()=>{
     if(disposed)return;
     try{
-      if(!active&&isSettingsFileValid()){
+      if(!active&&!guiShutdown.pending()&&isSettingsFileValid()){
         const now=Date.now();
-        const due=localSubscriptions(getSettings().plugins.sharedCatalogs).filter(r=>nextRefresh(r,now)<=now).sort((a,b)=>nextRefresh(a,now)-nextRefresh(b,now))[0];
+        const due=localSubscriptions(getSettings().plugins.sharedCatalogs).filter(r=>!refreshingSubscriptions.has(locationKey(r.location))&&nextRefresh(r,now)<=now).sort((a,b)=>nextRefresh(a,now)-nextRefresh(b,now))[0];
         if(due){requestId=crypto.randomUUID();try{await refreshSubscription(due,requestId,()=>!disposed,notify);}catch(error){if(!disposed)onError(error);}finally{requestId=null;}}
       }
     }finally{if(!disposed)timer=setTimeout(()=>void tick(),60000);}
@@ -98,4 +143,14 @@ export function startCatalogScheduler(onError:(error:unknown)=>void,notify?:(cou
   // No startup network fan-out. Check at most one explicitly enabled feed per minute.
   timer=setTimeout(()=>void tick(),60000);
   return()=>{disposed=true;if(timer)clearTimeout(timer);if(requestId)void cancelCatalog(requestId).catch(()=>{});};
+}
+
+export async function acknowledgeCatalogNotification(location:Location,revision:string){
+ const key=locationKey(location);
+ await updateSettings(current=>{
+   const rows=localSubscriptions(current.plugins.sharedCatalogs);
+   const row=rows.find(r=>locationKey(r.location)===key);
+   if(row?.notificationIntent?.state!=="uncertain"||row.notificationIntent.revision!==revision)throw Error("Notification review changed.");
+   return {...current,plugins:{...current.plugins,sharedCatalogs:localSubscriptions(rows.map(r=>locationKey(r.location)===key?{...r,notificationIntent:undefined,notifiedRevision:revision}:r))}};
+ });
 }

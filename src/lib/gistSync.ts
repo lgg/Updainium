@@ -1,5 +1,6 @@
 import { parseBackup, sourceKey, type Backup } from "./backup.ts";
 import { canonicalPackageIdentity } from "./packageIdentity.ts";
+import {canonicalGitHubLabel} from "./gistRepositoryLabel.ts";
 export * from "./gistSyncConfig.ts";
 export * from "./gistSyncCycle.ts";
 
@@ -25,11 +26,7 @@ export function canonicalBackup(backup:Backup):string{
   const sources=backup.sources.map(({id,...source})=>{
     const url=ids.get(id)!;
     const native=source.packageIdentity?canonicalPackageIdentity(source.packageIdentity):undefined;
-    const parsed=new URL(url);
-    const githubRepo=parsed.hostname==="github.com"?parsed.pathname.slice(1):undefined;
-    // Keep custom display labels meaningful; only normalize the derived repository name.
-    const repo=native?native.manager+"/"+native.id:
-      githubRepo&&source.repo.replace(/\/$/,"").toLowerCase()===githubRepo?githubRepo:source.repo;
+    const repo=native?native.manager+"/"+native.id:canonicalGitHubLabel(source.repo,url);
     return {...source,url,repo,...(native?{packageIdentity:native}:{})};
   }).sort((a,b)=>a.url<b.url?-1:a.url>b.url?1:0);
   return JSON.stringify(sorted({settings:{...backup.settings,plugins},sources}));

@@ -1,8 +1,8 @@
-import {rpmRepositoryObservation,installedPackageVersion,nativeExactQuery,identityFromRow,packageIdentityKey,type PackageIdentity,type NativeQueryResult} from "./packageIdentity.ts";
+import {nativeRevisionValid,rpmRepositoryObservation,installedPackageVersion,nativeExactQuery,identityFromRow,packageIdentityKey,type PackageIdentity,type NativeQueryResult} from "./packageIdentity.ts";
 
 import {nativeDisplayVersion} from "./nativeVersionEvidence.ts";
 
-export type NativeObservation={version:string|null|undefined;complete:boolean};
+export type NativeObservation={version:string|null|undefined;complete:boolean;revision?:string};
 export type NativeObservationDependencies={
   query:(manager:PackageIdentity["manager"],kind:"installed"|"updates")=>Promise<NativeQueryResult>;
   exact:(identity:PackageIdentity,updates:boolean)=>Promise<NativeQueryResult>;
@@ -31,7 +31,10 @@ export async function observeNativePackage(identity:PackageIdentity,kind:"instal
     }
     // A row with an unusable version is not a complete installed/update observation.
     // Preserve valid partial evidence, but do not publish malformed versions or infer absence.
-    return {version:known()?version:undefined,complete:!result.truncated&&known()};
+    const match=typeof version==="string"?result.packages.find(row=>{const key=identityFromRow(result.manager,row);return key&&packageIdentityKey(key)===packageIdentityKey(identity);}):undefined;
+    const revision=nativeRevisionValid(identity.manager,match?.revision)?match.revision:undefined;
+    const needsRevision=version!==null&&["flatpak","snap"].includes(identity.manager);
+    return {version:known()?version:undefined,complete:!result.truncated&&known()&&(!needsRevision||!!revision),...(revision?{revision}:{})};
   }catch(error){
     if(active())throw error;
   }

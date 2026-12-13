@@ -81,8 +81,10 @@ public static class Stub {
     $env:UPDAINIUM_GUI = $stub
     $env:UPDAINIUM_TEST_CAPTURE = $capture
     $query = ([string][char]0x0442) + ' space + &'
-    $null = & $cli search $query
-    Assert ($LASTEXITCODE -eq 0) 'Direct CLI forwarding failed'
+    $delivery = & $cli search $query
+    $deliveryExit = $LASTEXITCODE
+    $deliveryStatus = $delivery | ConvertFrom-Json
+    Assert ($deliveryExit -eq 5 -and $deliveryStatus.delivery -ceq 'dispatched-unconfirmed' -and $deliveryStatus.operationCompleted -eq $false) "Override dispatch must report unconfirmed delivery (exit $deliveryExit): $delivery"
     for ($i=0; $i -lt 100 -and !(Test-Path -LiteralPath $capture); $i++) { Start-Sleep -Milliseconds 50 }
     Assert (Test-Path -LiteralPath $capture) 'GUI stub was not invoked'
     $uri = [IO.File]::ReadAllText($capture)
@@ -96,3 +98,4 @@ public static class Stub {
     $env:UPDAINIUM_TEST_CAPTURE = $previousCapture
     Remove-Item -LiteralPath $dir -Recurse -Force
 }
+exit 0

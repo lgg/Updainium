@@ -29,7 +29,7 @@ const REV="a".repeat(40),NEW_REV="b".repeat(40);
 function cycleMock({local="same",remote="same",baseline,revision=REV}={}){
   const events=[];let enabled=true;let now=100;let remoteState={revision,content:remote};let localState=local;
   const config={login:"alice",gistId:"abc",interval:"hourly",baselineHash:baseline,baselineRevision:baseline?REV:undefined};
-  const deps={active:()=>enabled,now:()=>now,account:async()=>({login:"alice"}),local:async()=>{events.push("local");return localState;},snapshot:async()=>{events.push("snapshot");return {...remoteState};},beginWrite:async()=>{events.push("beginWrite");},upload:async(content,expected)=>{events.push("upload");assert.equal(expected,remoteState.revision);remoteState={revision:NEW_REV,content};},hash:async(v)=>v,privateSources:()=>false};
+  const deps={active:()=>enabled,now:()=>now,account:async()=>({login:"alice"}),local:async()=>{events.push("local");return localState;},snapshot:async()=>{events.push("snapshot");return {...remoteState};},beginWrite:async()=>{events.push("beginWrite");},upload:async(content,expected)=>{events.push("upload");assert.equal(expected,remoteState.revision);remoteState={revision:NEW_REV,content};return NEW_REV;},hash:async(v)=>v,privateSources:()=>false};
   return {events,config,deps,disable:()=>{enabled=false;},setLocal:v=>{localState=v;},setRemote:v=>{remoteState=v;},advance:v=>{now+=v;}};
 }
 test("mock sync no-op and exact-lease upload confirm the remote before recording baseline",async()=>{
@@ -37,7 +37,7 @@ test("mock sync no-op and exact-lease upload confirm the remote before recording
   const changed=cycleMock({local:"new",remote:"old",baseline:"old"});
   const result=await syncCycle(changed.config,changed.deps);
   assert.equal(result.status,"synced");assert.equal(result.baselineRevision,NEW_REV);assert.equal(result.baselineHash,"new");
-  assert.deepEqual(changed.events,["local","snapshot","local","beginWrite","local","upload","snapshot"]);
+  assert.deepEqual(changed.events,["local","snapshot","local","beginWrite","local","upload","snapshot","local"]);
 });
 test("mock sync stops incoming and divergent edits, private data and account changes",async()=>{
   for(const [local,remote,baseline,status] of [["a","b",undefined,"review"],["a","b","a","incoming"],["b","c","a","conflict"]]){
@@ -193,4 +193,45 @@ test("manual check bypasses debounce but not a remote conflict; failures retain 
  assert.ok(!mock.events.includes("upload"));
  const config=normalizeSyncConfig({...mock.config,lastChecked:100,failures:1,pendingChange:{hash:next,observedAt:100}});
  assert.equal(config.pendingChange,undefined);assert.equal(syncDue(config,60100),false);
+});
+
+test("same projection after a write is not evidence for a different remote revision",async()=>{
+ const mock=cycleMock({local:"new",remote:"old",baseline:"old"});
+ mock.deps.upload=async content=>{mock.setRemote({revision:"c".repeat(40),content});return NEW_REV;};
+ const result=await syncCycle(mock.config,mock.deps);
+ assert.equal(result.status,"review");assert.equal(result.baselineRevision,undefined);assert.equal(syncDue({...mock.config,...result},1e12),false);
+});
+test("local edits during a verified upload queue the new change without falsifying the written baseline",async()=>{
+ const old="a".repeat(64),next="b".repeat(64),newer="c".repeat(64);
+ const mock=cycleMock({local:next,remote:old,baseline:old});
+ mock.deps.upload=async content=>{mock.setRemote({revision:NEW_REV,content});mock.setLocal(newer);return NEW_REV;};
+ const result=await syncCycle(mock.config,mock.deps);
+ assert.equal(result.status,"idle");assert.equal(result.baselineHash,next);assert.equal(result.baselineRevision,NEW_REV);
+ assert.deepEqual(result.pendingChange,{hash:newer,observedAt:100});
+ assert.equal(syncDue(normalizeSyncConfig({...mock.config,...result}),60100),true);
+});
+test("a local edit during initial no-op cannot authorize a new baseline",async()=>{
+ const mock=cycleMock();
+ mock.deps.snapshot=async()=>{mock.setLocal("changed");return {revision:REV,content:"same"};};
+ const result=await syncCycle(mock.config,mock.deps);
+ assert.equal(result.status,"review");assert.equal(result.baselineHash,undefined);assert.ok(!mock.events.includes("upload"));
+});
+test("lost or malformed write revision cannot be acknowledged as synced",async()=>{
+ const mock=cycleMock({local:"new",remote:"old",baseline:"old"});
+ mock.deps.upload=async content=>{mock.setRemote({revision:NEW_REV,content});return undefined;};
+ const result=await syncCycle(mock.config,mock.deps);
+ assert.equal(result.status,"review");assert.match(result.error,/exact verified revision/);
+});
+
+test("new private evidence during local recheck cannot dispatch automatic upload",async()=>{
+ for(const boundary of [2,3]){
+  const mock=cycleMock({local:"new",remote:"old",baseline:"old"});let reads=0;
+  mock.deps.local=async()=>++reads>=boundary?"private":"new";
+  mock.deps.privateSources=content=>content==="private";
+  const result=await syncCycle(mock.config,mock.deps);
+  assert.equal(result.status,boundary===2?"error":"review");
+  assert.match(result.error,/separate Gist synchronization consent/);
+  assert.ok(!mock.events.includes("upload"));
+  assert.equal(mock.events.includes("beginWrite"),boundary===3);
+ }
 });

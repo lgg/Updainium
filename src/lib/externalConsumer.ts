@@ -21,7 +21,7 @@ export function createExternalConsumer(deps: {
           if (!pending || stopped) break;
           const lane=controls.has(pending.action.kind)?"control":"normal";
           if (handled.get(lane) !== pending.deliveryId) {
-            if (!(await deps.dispatch(pending.action))) break;
+            if (!(await deps.dispatch({...pending.action,...(pending.fromTray===true?{fromTray:true}:{})}))) break;
             handled.set(lane,pending.deliveryId);
           }
           await deps.ack(pending.deliveryId);
@@ -47,3 +47,20 @@ export function createExternalConsumer(deps: {
   return { wake, stop: () => { stopped = true; } };
 }
 
+
+export type ExternalLane="control"|"normal";
+// Each lane has its own single-flight drain and acknowledgment fence. A
+// long-running normal mutation cannot hold the control lane's IPC consumer.
+export function createLaneExternalConsumer(deps:{
+ peek:(lane:ExternalLane)=>Promise<PendingAction|null>;
+ ack:(id:number)=>Promise<void>;
+ dispatch:Handler;
+ dispatchControl:Handler;
+ onError:(error:unknown)=>void;
+}){
+ const normal=createExternalConsumer({peek:()=>deps.peek("normal"),dispatch:deps.dispatch,onError:deps.onError,
+   ack:async id=>{await deps.ack(id);void control.wake();}});
+ const control=createExternalConsumer({peek:()=>deps.peek("control"),dispatch:deps.dispatchControl,onError:deps.onError,
+   ack:async id=>{await deps.ack(id);void normal.wake();}});
+ return {wake:()=>Promise.all([control.wake(),normal.wake()]).then(()=>{}),stop:()=>{normal.stop();control.stop();}};
+}

@@ -1,4 +1,6 @@
 import {ignoreTimestamp} from "./ignorePolicy.ts";
+import {backupRepositoryUrl,mergeBackupProvenance} from "./backupInput.ts";
+import {sharedGistReference} from "./gistReference.ts";
 import {portableSubscriptions,localSubscriptions} from "./sharedCatalog.ts";
 import {reviewOnlyEntry} from "./automaticConsent.ts";
 import {validSourceId} from "./sourceId.ts";
@@ -10,7 +12,7 @@ import { normalizeOrganization } from "./libraryOrganization.ts";
 import { packageIdentity, validPackageSource, validNativeOptions, type PackageIdentity } from "./packageIdentity.ts";
 import { isPrivateProvider,privateRepositoryUrl, type PrivateProvider } from "./privateAccess.ts";
 import { validVersionIdentity, validSkippedVersions } from "./versionComparison.ts";
-import { isUpdateChannel, validReleasePreferences, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
+import { comparableVersion,isUpdateChannel, validReleasePreferences, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
 import { isValidAssetPattern, normalizeAssetPatternMode } from "./assets.ts";
 import {updateCheckIntervals} from "./updateSchedule.ts";
 
@@ -19,18 +21,10 @@ export const maxBackupBytes = 5 * 1024 * 1024;
 export const maxBackupSources = 1000;
 
 export function parseGistId(input: string): string {
-  let id = input.trim();
-  if (id.startsWith("https://")) {
-    const url = new URL(id);
-    if (url.hostname !== "gist.github.com" || url.username || url.password || url.port) {
-      throw new Error(t("backup.enterGistUrlOrId"));
-    }
-    const parts = url.pathname.split("/").filter(Boolean);
-    id = parts.length === 1 ? parts[0] : parts[1];
-    if (parts.length > 3) throw new Error(t("backup.invalidGistUrl"));
-  }
-  if (!/^[a-f0-9]{1,64}$/i.test(id)) throw new Error(t("backup.enterValidGistUrlOrId"));
-  return id;
+  const result=sharedGistReference(input);
+  if("id" in result)return result.id;
+  if(result.error==="revision")throw new Error(t("backup.gistRevisionRequiresReview"));
+  throw new Error(t(result.error==="url"?"backup.enterGistUrlOrId":"backup.enterValidGistUrlOrId"));
 }
 
 export type BackupSource = {
@@ -38,6 +32,7 @@ export type BackupSource = {
   repo: string;
   url: string;
   privateProvider?: PrivateProvider;
+  privateCatalogOrigin?: true;
   packageIdentity?: PackageIdentity;
   trackingOnly?: boolean;
   installationOrigin?: Origin;
@@ -130,11 +125,12 @@ export function parseBackup(text: string): Backup {
         typeof source.repo !== "string" || !source.repo.trim() || typeof source.url !== "string") {
       throw new Error(t("backup.invalidApp"));
     }
-    const url = new URL(source.url);
     const native = source.packageIdentity !== undefined;
-    if (native ? !validPackageSource(source) : (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname.split("/").filter(Boolean).length < 2)) {
-      throw new Error(t("backup.sourcesMustBeHttps"));
-    }
+    let url:URL;
+    try{
+      if(native&&!validPackageSource(source))throw Error("Invalid native package identity.");
+      url=native?new URL(source.url):backupRepositoryUrl(source.url);
+    }catch{throw new Error(t("backup.sourcesMustBeHttps"));}
     const key = sourceKey(url.href);
     if (ids.has(source.id) || urls.has(key)) throw new Error(t("backup.duplicateApps"));
     ids.add(source.id);
@@ -144,6 +140,7 @@ export function parseBackup(text: string): Backup {
     if(source.installationOrigin!==undefined){if(!validOrigin(source.installationOrigin))throw Error(t("backup.invalidApp"));result.installationOrigin=source.installationOrigin;}
     if(source.updateAuthority!==undefined){if(!validAuthority(source.updateAuthority))throw Error(t("backup.invalidApp"));result.updateAuthority=source.updateAuthority;}
     if(source.trackingOnly!==undefined){if(typeof source.trackingOnly!=="boolean"||native&&source.trackingOnly)throw new Error(t("backup.invalidApp"));if(source.trackingOnly)result.trackingOnly=true;}
+    if(source.privateCatalogOrigin!==undefined){if(source.privateCatalogOrigin!==true)throw Error(t("backup.invalidApp"));result.privateCatalogOrigin=true;}
     if (source.privateProvider !== undefined) {
       if (native||!isPrivateProvider(source.privateProvider)||!privateRepositoryUrl(source.url,source.privateProvider)) throw new Error(t("backup.invalidField", {field:"privateProvider"}));
       result.privateProvider=source.privateProvider;
@@ -237,7 +234,7 @@ export function parseBackup(text: string): Backup {
 
 export function createBackup(config: BackupConfig, _startOnLogin?: boolean): Backup {
   if(!Array.isArray(config.sources))throw new Error(t("backup.invalidCatalogExport"));
-  const fields=["id","repo","url","privateProvider","packageIdentity","trackingOnly","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","skippedVersions","pinnedVersion","ignoredUntil","ignoreIndefinitely"];
+  const fields=["id","repo","url","privateProvider","privateCatalogOrigin","packageIdentity","trackingOnly","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","skippedVersions","pinnedVersion","ignoredUntil","ignoreIndefinitely"];
   const sources=config.sources.map(source=>{
     if(!record(source))throw new Error(t("backup.invalidApp"));
     if(source.packageIdentity!==undefined&&!validPackageSource(source))throw new Error(t("backup.invalidApp"));
@@ -292,7 +289,11 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
     const local=matches[0];
     if(local&&source.packageIdentity&&!validPackageSource(local))throw Error("Existing local native package binding is invalid; repair the catalog before restoring.");
     if(local&&local.privateProvider!==undefined&&!privateRepositoryUrl(String(local.url),local.privateProvider))throw Error("Existing local private provider binding is invalid; repair the catalog before restoring.");
-    if (mode === "merge" && local) continue;
+    if (mode === "merge" && local) {
+      const protectedLocal=mergeBackupProvenance(local,source);
+      if(protectedLocal!==local)result[result.indexOf(local)]=protectedLocal;
+      continue;
+    }
     let id = local ? String(local.id) : source.id;
     if (!local && used.has(id)) {
       do { id = crypto.randomUUID(); } while (used.has(id));
@@ -315,10 +316,20 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
           ? {versionExtractionSource:local.versionExtractionSource,versionExtractionPattern:local.versionExtractionPattern}: {})}
       : {};
     const classification={
+      ...(local?.privateCatalogOrigin===true||source.privateCatalogOrigin===true?{privateCatalogOrigin:true as const}:{}),
       ...(local&&validAuthority(local.updateAuthority)?{updateAuthority:local.updateAuthority}:{}),
       ...(local&&validOrigin(local.installationOrigin)?{installationOrigin:local.installationOrigin}:{})
     };
-    result.push({ ...source, ...localOnly, ...identity, ...binding, ...managedSelection,...classification, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" });
+    const restored={ ...source, ...localOnly, ...identity, ...binding, ...managedSelection,...classification, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" };
+    const known=local?.installedNormalization;
+    const policy={...source,...managedSelection};
+    if(local&&!source.packageIdentity&&(local.appIdentifier||local.portableDirectory)&&record(known)&&
+       validVersionIdentity(known.tag)&&known.tag===local.lastKnownInstalledVersion&&
+       typeof known.version==="string"&&comparableVersion(known.version)&&
+       typeof known.pattern==="string"&&known.pattern===local.versionExtractionPattern&&known.pattern===policy.versionExtractionPattern&&
+       (known.source==="tag"||known.source==="asset")&&known.source===(local.versionExtractionSource??"tag")&&known.source===(policy.versionExtractionSource??"tag")){
+      result.push({...restored,installedNormalization:{tag:known.tag,version:known.version,pattern:known.pattern,source:known.source}});
+    }else result.push(restored);
   }
   if(result.length>maxBackupSources)throw new Error(t("backup.tooManyApps",{max:maxBackupSources}));
   return result;

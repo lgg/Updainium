@@ -22,3 +22,15 @@ test("notification delivery failure is reported without exposing private error d
  await deliverCatalogNotification({count:2},async n=>{count=n;});assert.equal(count,2);
  await assert.rejects(deliverCatalogNotification({count:1},async()=>{throw Error("https://private.example/token=secret");}),error=>error.message==="Catalog refreshed, but notification delivery failed. Review new entries in Catalogs.");
 });
+
+import {parseNotificationIntent,nextNotificationIntent} from "../src/lib/catalogNotifications.ts";
+test("permission-denied pending intent survives normalization and uncertain dispatch is never retried",()=>{
+ const claim={revision:"a".repeat(64),count:2};
+ const pending=nextNotificationIntent(undefined,claim);
+ assert.deepEqual(parseNotificationIntent(JSON.parse(JSON.stringify(pending))),{...claim,state:"pending"});
+ assert.deepEqual(nextNotificationIntent(pending,undefined),pending);
+ const uncertain={...claim,state:"uncertain"};
+ assert.deepEqual(nextNotificationIntent(uncertain,claim),uncertain);
+ assert.deepEqual(nextNotificationIntent(uncertain,{revision:"b".repeat(64),count:3}),uncertain);
+ assert.equal(parseNotificationIntent({...claim,count:0,state:"pending"}),undefined);
+});

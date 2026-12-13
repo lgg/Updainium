@@ -14,7 +14,7 @@ pub struct ShortcutLocation{id:String,label:String}
 pub struct ShortcutStatus{path:String,state:String,revision:Option<String>,reason:Option<String>,can_create:bool,can_refresh:bool,can_remove:bool,creation_blocked_reason:Option<String>}
 #[derive(Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
-struct Record{schema:u32,id:String,location:String,path:String,source_url:String,digest:String,pending:Option<String>,#[serde(default,skip_serializing_if="Option::is_none")]startup_directory:Option<String>,#[serde(default)]startup_revoked:bool}
+struct Record{schema:u32,id:String,location:String,path:String,source_url:String,digest:String,pending:Option<String>,#[serde(default,skip_serializing_if="Option::is_none")]startup_directory:Option<String>,#[serde(default)]startup_revoked:bool,#[serde(default,skip_serializing_if="Option::is_none")]startup_data_revision:Option<String>}
 fn hash(s:&str)->String{format!("{:x}",Sha256::digest(s.as_bytes()))}
 fn nonce()->Result<u128,String>{SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_nanos()).map_err(|_|"Clock unavailable.".into())}
 fn exists(path:&Path)->Result<bool,String>{match fs::symlink_metadata(path){Ok(_)=>Ok(true),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e.to_string())}}
@@ -281,7 +281,7 @@ fn get_record(path:&Path,id:&str,location:&str)->Result<Option<Record>,String>{
     let record:Record=serde_json::from_slice(&read(path)?).map_err(|_|"Invalid shortcut ownership record.")?;
     let valid=|s:&str|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit());
     if record.schema!=1||record.id!=id||record.location!=location||!valid(&record.digest)||record.pending.as_ref().is_some_and(|v|!valid(v))||
-        (location=="startup")!=record.startup_directory.is_some(){return Err("Invalid shortcut ownership record.".into());}Ok(Some(record))
+        (location=="startup")!=record.startup_directory.is_some()||record.startup_data_revision.as_ref().is_some_and(|r|location!="startup"||!crate::portable::valid_startup_data_revision(r)){return Err("Invalid shortcut ownership record.".into());}Ok(Some(record))
 }
 fn shortcut_controls(state:&str,reason:Option<&str>,eligible:bool)->(bool,bool,bool){
     (eligible&&matches!(state,"absent"|"missing"),eligible&&state=="owned"&&reason.is_none(),matches!(state,"owned"|"missing"))
@@ -397,6 +397,7 @@ pub async fn leftover_scan(app:tauri::AppHandle,source_id:String,source_url:Stri
 #[tauri::command]
 pub async fn leftover_remove(app:tauri::AppHandle,source_id:String,source_url:String,directory:String,selection:Vec<LeftoverSelection>)->Result<LeftoverInventory,String>{
     tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
         let _shortcuts=LOCK.try_lock().map_err(|_|"Shortcut operation is active.")?;
         let lock=crate::portable::directory_lock(&directory)?;let _portable=lock.try_lock().map_err(|_|"Portable operation is active.")?;
         let inventory=leftover_inventory(&app,&source_id,&source_url,&directory)?;
@@ -437,10 +438,21 @@ fn remove_owned(app:&tauri::AppHandle,id:&str,location:&str,before:&ShortcutStat
     Ok(())
 }
 #[tauri::command]
-pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:String,location:String,operation:String,expected_revision:Option<String>)->Result<ShortcutStatus,String>{
+pub async fn shortcut_startup_review(app:tauri::AppHandle,source_id:String,source_url:String)->Result<Option<crate::portable::StartupDataReview>,String>{
     tauri::async_runtime::spawn_blocking(move||{
         let _guard=LOCK.try_lock().map_err(|_|"Shortcut operation is active.")?;
         let row=source(&app,&source_id,&source_url)?;
+        let directory=startup_binding(&row)?;
+        crate::portable::startup_data_review(directory,&source_id,&source_url)
+    }).await.map_err(|_|"Startup review worker failed.".to_owned())?
+}
+#[tauri::command]
+pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:String,location:String,operation:String,expected_revision:Option<String>,startup_data_revision:Option<String>)->Result<ShortcutStatus,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
+        let _guard=LOCK.try_lock().map_err(|_|"Shortcut operation is active.")?;
+        let row=source(&app,&source_id,&source_url)?;
+        if startup_data_revision.as_ref().is_some_and(|r|location!="startup"||operation=="remove"||!crate::portable::valid_startup_data_revision(r)){return Err("Invalid startup data review.".into());}
         let before=status(&app,&source_id,&source_url,&location)?;
         if before.state=="conflict"||before.revision!=expected_revision{return Err("Shortcut changed; review its current state.".into());}
         let path=PathBuf::from(&before.path);
@@ -466,7 +478,7 @@ pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:Str
                     let home=std::env::var_os("HOME").map(PathBuf::from).ok_or("Home unavailable.")?;
                     mac_owned_dir(&config,&home)?;
                 }
-                crate::portable::check_startup_installation(directory,&source_id,&source_url)?;
+                crate::portable::check_startup_installation(directory,&source_id,&source_url,startup_data_revision.as_deref())?;
                 Some(directory.to_owned())
             }else{None};
             let folder=root(&location,true)?;
@@ -478,7 +490,11 @@ pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:Str
                 let next=digest(&temp)?;
                 let checked=status(&app,&source_id,&source_url,&location)?;
                 if checked.state=="conflict"||checked.revision!=expected_revision{return Err("Shortcut changed before commit.".into());}
-                let mut record=Record{schema:1,id:source_id.clone(),location:location.clone(),source_url:source_url.clone(),path:before.path.clone(),digest:expected_revision.clone().unwrap_or_else(||next.clone()),pending:Some(next.clone()),startup_directory:startup_directory.clone(),startup_revoked:false};
+                if let Some(directory)=startup_directory.as_deref(){
+                    let latest=source(&app,&source_id,&source_url)?;
+                    if !same_startup_route(&row,&latest)||startup_binding(&latest)?!=directory{return Err("Startup source changed before commit.".into());}
+                }
+                let mut record=Record{schema:1,id:source_id.clone(),location:location.clone(),source_url:source_url.clone(),path:before.path.clone(),digest:expected_revision.clone().unwrap_or_else(||next.clone()),pending:Some(next.clone()),startup_directory:startup_directory.clone(),startup_revoked:false,startup_data_revision:startup_data_revision.clone()};
                 write_record(&rec,&record)?;
                 if expected_revision.is_some(){if digest(&path).ok()!=expected_revision{return Err("Shortcut changed before replacement.".into());}crate::external_store::replace_file(&temp,&path).map_err(|e|e.to_string())?;}
                 else{fs::hard_link(&temp,&path).map_err(|e|e.to_string())?;fs::remove_file(&temp).map_err(|e|e.to_string())?;}
@@ -516,12 +532,12 @@ fn startup_binding(row:&Value)->Result<&str,String>{
     row["portableDirectory"].as_str().filter(|v|!v.trim().is_empty()).ok_or("A managed installation is required.".into())
 }
 #[cfg(any(windows,target_os="linux",target_os="macos"))]
-fn authorized_startup(config:&Path,id:&str)->Result<(String,String),String>{
+fn authorized_startup(config:&Path,id:&str)->Result<(String,String,Option<String>),String>{
     if !crate::external::valid_id(id){return Err("Invalid managed startup identity.".into());}
     let record=committed_startup_record(config,id)?;
     let row=source_at(config,id,&record.source_url)?;
     let directory=check_startup_binding(&record,&row)?;
-    Ok((record.source_url,directory))
+    Ok((record.source_url,directory,record.startup_data_revision))
 }
 fn check_startup_binding(record:&Record,row:&Value)->Result<String,String>{
     if record.startup_revoked{return Err("Startup consent was revoked; remove and recreate after review.".into());}
@@ -588,7 +604,7 @@ fn committed_startup_record(config:&Path,id:&str)->Result<Record,String>{
     Ok(record)
 }
 fn startup_entry_name(id:&str)->String{shortcut_filename(id,"startup")}
-pub(crate) fn startup_associations(app:&tauri::AppHandle,entries:&std::collections::HashSet<String>,check:impl Fn()->Result<(),String>)->Result<std::collections::HashMap<String,(String,String)>,String>{
+pub(crate) fn startup_associations(app:&tauri::AppHandle,entries:&std::collections::HashSet<String>,check:impl Fn()->Result<(),String>)->Result<std::collections::HashMap<String,(String,String,Option<String>)>,String>{
     let mut result=std::collections::HashMap::new();
     #[cfg(any(windows,target_os="linux",target_os="macos"))]{
         if entries.is_empty(){return Ok(result);}
@@ -607,24 +623,67 @@ pub(crate) fn startup_associations(app:&tauri::AppHandle,entries:&std::collectio
             let entry=if cfg!(windows){format!("user/{filename}")}else if cfg!(target_os="macos"){format!("user/{}",startup_label(id))}else{filename};
             if !entries.contains(&entry){continue;}
             if let Ok(record)=committed_startup_record(&config,id){
-                if check_startup_binding(&record,row).is_ok(){result.insert(entry,(id.to_owned(),label(row)));}
+                if check_startup_binding(&record,row).is_ok(){result.insert(entry,(id.to_owned(),label(row),startup_outcome(&config,id,&startup_outcome_binding(&record))));}
             }
         }
     }
     #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(app,entries,check);}
     Ok(result)
 }
+fn startup_outcome_binding(record:&Record)->String{
+    hash(&serde_json::json!([record.id,record.source_url,record.path,record.digest,record.startup_directory,record.startup_data_revision,record.startup_revoked]).to_string())
+}
+fn startup_outcome(config:&Path,id:&str,binding:&str)->Option<String>{
+    let records=config_records_at(config,false).ok()?;
+    let raw=read(&records.join(record_name(id,"startup-outcome"))).ok()?;
+    let row:Value=serde_json::from_slice(&raw).ok()?;
+    if row["schema"]!=1||row["binding"].as_str()!=Some(binding){return None;}
+    let at=row["at"].as_u64()?;
+    let status=match row["outcome"].as_str()?{
+        "handed-off"=>"Last login launch handed off to the OS",
+        "refused"=>"Last login launch refused or failed; verify package integrity and startup consent",
+        _=>return None,
+    };
+    Some(format!("{status} (Unix time {} s).",at/1000))
+}
+fn save_startup_outcome(config:&Path,id:&str,binding:&str,success:bool)->Result<(),String>{
+    let records=config_records_at(config,false)?;
+    let path=records.join(record_name(id,"startup-outcome"));
+    let stage=path.with_extension(format!("{}.{}.tmp",std::process::id(),nonce()?));
+    let bytes=serde_json::to_vec(&serde_json::json!({"schema":1,"binding":binding,"at":crate::external_store::now_ms(),"outcome":if success{"handed-off"}else{"refused"}})).map_err(|e|e.to_string())?;
+    let result=(||{write_new(&stage,&bytes)?;crate::external_store::replace_file(&stage,&path).map_err(|e|e.to_string())})();
+    if result.is_err(){let _=fs::remove_file(stage);}result
+}
 pub(crate) fn launch_managed_startup(id:&str)->Result<(),String>{
     #[cfg(any(windows,target_os="linux",target_os="macos"))]{
         let config=crate::external_store::device_config_dir()?;
-        let (url,directory)=authorized_startup(&config,id)?;
-        crate::portable::launch_startup_installation(&directory,id,&url,||{
-            if authorized_startup(&config,id)?!=(url.clone(),directory.clone()){return Err("Startup consent changed.".into());}Ok(())
-        })
+        if !crate::external::valid_id(id){return Err("Invalid startup identity.".into());}
+        let record=committed_startup_record(&config,id)?;
+        let result=(||{
+            let (url,directory,data_revision)=authorized_startup(&config,id)?;
+            crate::portable::launch_startup_installation(&directory,id,&url,data_revision.as_deref(),||{
+                if authorized_startup(&config,id)?!=(url.clone(),directory.clone(),data_revision.clone()){return Err("Startup consent changed.".into());}Ok(())
+            })
+        })();
+        if let Err(error)=save_startup_outcome(&config,id,&startup_outcome_binding(&record),result.is_ok()){
+            eprintln!("Cannot persist startup outcome: {error}");
+        }
+        result
     }
     #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=id;Err("Managed startup launch is unavailable on this platform.".into())}
 }
 #[cfg(test)]mod startup_tests{use super::*;
+#[test]fn startup_outcome_is_bound_to_exact_reviewed_data_not_only_shortcut_bytes(){
+    let mut record=Record{schema:1,id:"app".into(),location:"startup".into(),path:"entry".into(),source_url:"https://github.com/a/b".into(),digest:"a".repeat(64),pending:None,startup_directory:Some("/home/me/app".into()),startup_revoked:false,startup_data_revision:None};
+    let previous=startup_outcome_binding(&record);
+    record.startup_data_revision=Some("b".repeat(64));
+    let reviewed=startup_outcome_binding(&record);
+    assert_ne!(previous,reviewed);assert_eq!(record.digest,"a".repeat(64));
+    record.startup_data_revision=Some("c".repeat(64));
+    assert_ne!(reviewed,startup_outcome_binding(&record));
+    record.startup_data_revision=Some("b".repeat(64));assert_eq!(reviewed,startup_outcome_binding(&record));
+    record.startup_revoked=true;assert_ne!(reviewed,startup_outcome_binding(&record));
+}
 #[test]fn catalog_changes_revoke_startup_consent_without_losing_ownership(){
     let root=std::env::temp_dir().join(format!("updainium-startup-consent-{}-{}",std::process::id(),nonce().unwrap()));
     fs::create_dir(&root).unwrap();
@@ -639,7 +698,7 @@ pub(crate) fn launch_managed_startup(id:&str)->Result<(),String>{
     crate::external_store::write_settings_atomic(&root,&root_value(&source).to_string()).unwrap();
     let records=config_records_at(&root,true).unwrap();
     let record_path=records.join(record_name("app","startup"));
-    let record=Record{schema:1,id:"app".into(),location:"startup".into(),path:"fixture".into(),source_url:"https://github.com/a/b".into(),digest:"a".repeat(64),pending:None,startup_directory:Some("/home/me/app".into()),startup_revoked:false};
+    let record=Record{schema:1,id:"app".into(),location:"startup".into(),path:"fixture".into(),source_url:"https://github.com/a/b".into(),digest:"a".repeat(64),pending:None,startup_directory:Some("/home/me/app".into()),startup_revoked:false,startup_data_revision:None};
     write_record(&record_path,&record).unwrap();
     let mut changed=source.clone();changed["version"]="2".into();
     crate::external_store::write_settings_atomic(&root,&root_value(&changed).to_string()).unwrap();

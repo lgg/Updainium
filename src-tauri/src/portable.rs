@@ -234,7 +234,7 @@ fn run_windows_worker<T:serde::de::DeserializeOwned>(input:serde_json::Value)->R
         return Err(format!("Could not configure portable worker job: {}",std::io::Error::last_os_error()));
     }
     let (stdout,out)=Capture::new()?;let (stderr,err)=Capture::new()?;
-    let deadline=Instant::now()+Duration::from_secs(match input["operation"].as_str(){Some("status"|"open-folder"|"launch"|"relocate")=>240,_=>600});
+    let deadline=Instant::now()+Duration::from_secs(match input["operation"].as_str(){Some("status"|"open-folder"|"launch"|"relocate"|"startup-review")=>240,_=>600});
     let mut child=Command::new(powershell)
         .args(["-NoLogo","-NoProfile","-NonInteractive","-Command","[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); & ([scriptblock]::Create([Console]::In.ReadToEnd()))"])
         .stdin(Stdio::piped()).stdout(Stdio::from(out)).stderr(Stdio::from(err))
@@ -350,8 +350,9 @@ pub(crate) fn installed_version(directory:&str,id:&str,url:&str)->Result<Option<
     Ok(state.version)
 }
 #[tauri::command]
-pub async fn portable_state(directory: String, source_id: String, source_url: String) -> Result<PortableState, String> {
+pub async fn portable_state(app:tauri::AppHandle,directory: String, source_id: String, source_url: String) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=crate::admit_gui_mutation(&app)?;
         if let Some(state) = current_portable_state(&directory, &source_url)? { return Ok(state); }
         run(serde_json::json!({
             "operation": "status", "directory": directory, "sourceId": source_id, "sourceUrl": source_url
@@ -365,6 +366,7 @@ pub async fn portable_install(
     version: String, sha256: String, executable: Option<String>, retention: Option<u8>, repair:Option<bool>, retention_budget_gib:Option<u16>, automatic_from:Option<String>, automatic_attempt:Option<String>, asset_name:Option<String>, asset_url:Option<String>, expected_sha256:Option<String>, historical:Option<bool>,
 ) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=crate::admit_gui_mutation(&app)?;
         use tauri::Manager;
         let transfers=app.state::<crate::DownloadsState>();
         let _transfer=transfers.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
@@ -531,6 +533,7 @@ pub async fn portable_validate_root(directory: String) -> Result<String, String>
 pub async fn portable_relocate(app:tauri::AppHandle,source_id:String,source_url:String,directory:String,destination:String)->Result<PortableState,String>{
     #[cfg(windows)]{
         tauri::async_runtime::spawn_blocking(move||{
+            let _admission=crate::admit_gui_mutation(&app)?;
             use tauri::Manager;
             use std::{path::{Path,Component},fs};
             if !crate::external::valid_id(&source_id){return Err("Invalid app identity.".into());}
@@ -588,6 +591,7 @@ pub async fn portable_relocate(app:tauri::AppHandle,source_id:String,source_url:
     }
     #[cfg(any(target_os="linux",target_os="macos"))]{
         tauri::async_runtime::spawn_blocking(move||{
+            let _admission=crate::admit_gui_mutation(&app)?;
             use tauri::Manager;
             use std::path::Path;
             if !crate::external::valid_id(&source_id){return Err("Invalid app identity.".into());}
@@ -746,7 +750,10 @@ pub async fn portable_reclaim_preview(app:tauri::AppHandle,source_id:String,sour
 #[tauri::command]
 pub async fn portable_reclaim_commit(app:tauri::AppHandle,source_id:String,source_url:String,directory:String,original:String,revision:String)->Result<(),String>{
     #[cfg(any(windows,target_os="linux",target_os="macos"))]{
-        tauri::async_runtime::spawn_blocking(move||reclaim_operation(app,source_id,source_url,directory,original,Some(revision)).map(|_|())).await.map_err(|_|"Recovery cleanup worker failed; review the original path again.".to_owned())?
+        tauri::async_runtime::spawn_blocking(move||{
+            let _admission=crate::admit_gui_mutation(&app)?;
+            reclaim_operation(app,source_id,source_url,directory,original,Some(revision)).map(|_|())
+        }).await.map_err(|_|"Recovery cleanup worker failed; review the original path again.".to_owned())?
     }
     #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(app,source_id,source_url,directory,original,revision);Err("Verified relocation reclamation is unavailable on this platform.".into())}
 }
@@ -755,6 +762,7 @@ pub async fn portable_open_folder(app:tauri::AppHandle,directory: String, source
     #[cfg(any(windows,target_os="linux",target_os="macos"))]
     {
         tauri::async_runtime::spawn_blocking(move || {
+            let _admission=crate::admit_gui_mutation(&app)?;
             use tauri::Manager;
             crate::external::repository_url(&source_url)?;
             let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
@@ -812,6 +820,7 @@ fn require_rollback_review(state:&PortableState,expected:Option<&str>,snapshot:&
 #[tauri::command]
 pub async fn portable_rollback(app:tauri::AppHandle,directory: String, source_id: String, source_url: String, snapshot_id: String, expected_current:serde_json::Value,expected_target:String, retention: Option<u8>,retention_budget_gib:Option<u16>) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=crate::admit_gui_mutation(&app)?;
         crate::external::repository_url(&source_url)?;
         ensure_not_current_directory(&directory)?;
         use tauri::Manager;
@@ -835,6 +844,7 @@ pub async fn portable_rollback(app:tauri::AppHandle,directory: String, source_id
 #[tauri::command]
 pub async fn portable_uninstall(app:tauri::AppHandle,directory: String, source_id: String, source_url: String, expected_version:String,retention: Option<u8>,retention_budget_gib:Option<u16>) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=crate::admit_gui_mutation(&app)?;
         crate::external::repository_url(&source_url)?;
         ensure_not_current_directory(&directory)?;
         use tauri::Manager;
@@ -855,18 +865,41 @@ pub async fn portable_uninstall(app:tauri::AppHandle,directory: String, source_i
     }).await.map_err(|e| e.to_string())?
 }
 
-pub(crate) fn check_startup_installation(directory:&str,id:&str,url:&str)->Result<(),String>{
+#[derive(serde::Serialize,serde::Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct StartupDataReview{pub revision:Option<String>,pub files:Vec<StartupDataFile>}
+#[derive(serde::Serialize,serde::Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct StartupDataFile{path:String,bytes:u64,sha256:String,text:String}
+pub(crate) fn startup_data_review(directory:&str,id:&str,url:&str)->Result<Option<StartupDataReview>,String>{
+    #[cfg(windows)]{
+        if !crate::external::valid_id(id){return Err("Invalid managed source ID.".into());}
+        crate::external::repository_url(url)?;
+        ensure_not_current_directory(directory)?;
+        let lock=directory_lock(directory)?;let _guard=lock.try_lock().map_err(|_|"Managed directory is busy.")?;
+        let review:StartupDataReview=run_windows_worker(serde_json::json!({"operation":"startup-review","directory":directory,"sourceId":id,"sourceUrl":url}))?;
+        if review.files.len()>32||review.files.iter().any(|f|f.path.is_empty()||f.path.len()>4096||f.bytes>16384||f.text.len()>65536||!valid_startup_data_revision(&f.sha256))||
+           review.files.iter().map(|f|f.bytes).sum::<u64>()>65536||review.revision.as_ref().is_some_and(|r|!valid_startup_data_revision(r))||
+           review.files.is_empty()!=review.revision.is_none(){return Err("Invalid startup data review.".into());}
+        Ok(Some(review))
+    }
+    #[cfg(not(windows))]{let _=(directory,id,url);Ok(None)}
+}
+pub(crate) fn valid_startup_data_revision(value:&str)->bool{value.len()==64&&value.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))}
+pub(crate) fn check_startup_installation(directory:&str,id:&str,url:&str,data_revision:Option<&str>)->Result<(),String>{
     if !cfg!(any(windows,target_os="linux",target_os="macos")){return Err("Managed startup unavailable.".into());}
     ensure_not_current_directory(directory)?;
-    let state=run(serde_json::json!({"operation":"launch","directory":directory,"sourceId":id,"sourceUrl":url,"startupVerified":true}))?;
+    if data_revision.is_some_and(|r|!cfg!(windows)||!valid_startup_data_revision(r)){return Err("Invalid or unsupported startup data revision.".into());}
+    let state=run(serde_json::json!({"operation":"launch","directory":directory,"sourceId":id,"sourceUrl":url,"startupVerified":true,"startupDataRevision":data_revision}))?;
     if state.version.is_none()||state.executable.is_none(){return Err("No verified managed executable.".into());}Ok(())
 }
 #[cfg(any(windows,target_os="linux",target_os="macos"))]
-pub(crate) fn launch_startup_installation(directory:&str,id:&str,url:&str,authorized:impl FnOnce()->Result<(),String>)->Result<(),String>{
+pub(crate) fn launch_startup_installation(directory:&str,id:&str,url:&str,data_revision:Option<&str>,authorized:impl FnOnce()->Result<(),String>)->Result<(),String>{
+    if data_revision.is_some_and(|r|!cfg!(windows)||!valid_startup_data_revision(r)){return Err("Invalid or unsupported startup data revision.".into());}
     crate::external::repository_url(url)?;
     ensure_not_current_directory(directory)?;
     let lock=directory_lock(directory)?;let _guard=lock.try_lock().map_err(|_|"Managed directory is busy.")?;
-    let state=run_locked(serde_json::json!({"operation":"launch","directory":directory,"sourceId":id,"sourceUrl":url,"startupVerified":true}))?;
+    let state=run_locked(serde_json::json!({"operation":"launch","directory":directory,"sourceId":id,"sourceUrl":url,"startupVerified":true,"startupDataRevision":data_revision}))?;
     let executable=state.executable.ok_or("No verified managed executable.")?;
     if state.running==Some(true){return Ok(());}
     authorized()?;
@@ -889,6 +922,7 @@ pub(crate) fn launch_startup_installation(directory:&str,id:&str,url:&str,author
 #[tauri::command]
 pub async fn portable_launch(app: tauri::AppHandle, directory: String, source_id: String, source_url: String, launch_arguments: Option<String>, launch_environment: Option<String>) -> Result<&'static str, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=crate::admit_gui_mutation(&app)?;
         use tauri::Manager;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
         crate::tracked_authority::managed(&config,&source_id,&source_url,&directory)?;
@@ -1010,4 +1044,20 @@ mod retention_limits_tests {
         for budget in [1,16,128] { assert_eq!(validate_retention_budget(Some(budget)).unwrap(),budget); }
         for budget in [0,129,u16::MAX] { assert!(validate_retention_budget(Some(budget)).is_err()); }
     }
+}
+
+// Attempted entries that remain are moved behind unattempted entries. The
+// order is persisted in the existing manifest, so restarts do not reset fairness.
+#[cfg(any(target_os="linux",target_os="macos"))]
+fn rotate_retired<T>(entries:&mut Vec<T>,attempted:usize){
+    let count=attempted.min(entries.len());entries.rotate_left(count);
+}
+#[cfg(all(test,any(target_os="linux",target_os="macos")))]
+#[test]
+fn retired_rotation_preserves_blocked_entries_and_advances(){
+    let mut rows=vec!["blocked-a","blocked-b","eligible-c","eligible-d"];
+    rotate_retired(&mut rows,2);
+    assert_eq!(rows,vec!["eligible-c","eligible-d","blocked-a","blocked-b"]);
+    rotate_retired(&mut rows,1);
+    assert_eq!(rows,vec!["eligible-d","blocked-a","blocked-b","eligible-c"]);
 }

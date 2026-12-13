@@ -154,3 +154,18 @@ test("contradictory integrity evidence and malformed release success cannot auth
  assert.equal(isVerifiedSource({hashVerified:true,verificationStatus:"pending"}),false);
  assert.equal(isEligibleForUpdateAll(source,options.installedVersions),true);
 });
+
+test("batch publishes per-file progress separately from queue counters, rejecting stale native IDs",async()=>{
+ let manager;const transfer=[],queue=[];
+ manager=createUpdateAllManager({confirmMajor:()=>true,onProgress:p=>queue.push(p),onTransferProgress:p=>transfer.push(p),invoke:async(command,args)=>{
+   assert.equal(command,"download_release_asset_resilient");
+   assert.equal(manager.downloadManager.acceptNativeProgress({downloadId:"old-attempt",phase:"downloading",received:50,total:100}),undefined);
+   assert.equal(manager.downloadManager.acceptNativeProgress({downloadId:args.downloadId,phase:"downloading",received:50,total:100}),"app");
+   return {path:"/tmp/app.zip",sha256:source.sha256,verified:true};
+ },openPath:async()=>{}});
+ const result=await manager.run([source],options);
+ assert.equal(result.completed,1);
+ assert.ok(transfer.some(p=>p.downloadId==="app"&&p.received===50&&p.total===100));
+ assert.ok(transfer.every(p=>p.downloadId==="app"));
+ assert.ok(queue.every(p=>typeof p.completed==="number"&&typeof p.total==="number"));
+});

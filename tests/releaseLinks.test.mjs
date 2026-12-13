@@ -64,3 +64,30 @@ test("stored release links require the exact tag and provider route", () => {
   const ref = giteaProvider.reference(new URL(repo));
   assert.equal(storedReleasePageUrl(giteaProvider, ref, "v1", repo + "/-/releases/v1"), repo + "/-/releases/v1");
 });
+
+
+test("repository and stored release URLs reject silently repaired raw syntax",()=>{
+ const repo="https://github.com/owner/app";
+ const ref=githubProvider.reference(new URL(repo));
+ const exact=repo+"/releases/tag/v1";
+ for(const value of [repo+"?",repo+"#",repo+"\t",repo.replace("/owner/app","/owner\\app"),"https:github.com/owner/app","https:///github.com/owner/app","https://@github.com/owner/app"]){
+  assert.equal(repositoryPageUrl(value),undefined,value);
+ }
+ for(const value of [exact+"?",exact+"#",exact+"\t",exact.replace("releases/tag","releases\\tag")," "+exact]){
+  assert.equal(repositoryChildUrl(repo,value),undefined,value);
+  assert.equal(storedReleasePageUrl(githubProvider,ref,"v1",value),undefined,value);
+ }
+ const tag="v1?review#1";
+ assert.equal(resolveReleasePageUrl(githubProvider,ref,{tag_name:tag,assets:[]}),repo+"/releases/tag/v1%3Freview%231");
+});
+
+test("encoded exact release tags retain their independent display URL budget",()=>{
+ const repo="https://forge.example/group/"+"a".repeat(3000);
+ const ref=gitlabProvider.reference(new URL(repo));
+ const tag="é".repeat(512);
+ const expected=repo+"/-/releases/"+encodeURIComponent(tag);
+ assert.ok(expected.length>4096);
+ assert.equal(resolveReleasePageUrl(gitlabProvider,ref,{tag_name:tag,assets:[]}),expected);
+ assert.equal(storedReleasePageUrl(gitlabProvider,ref,tag,expected),expected);
+ assert.equal(repositoryChildUrl(repo,repo+"/"+"a".repeat(16*1024)),undefined);
+});

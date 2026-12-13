@@ -65,3 +65,18 @@ test("RPM observations reject unknown installed origin and filter exact candidat
  await assert.rejects(observeNativePackage(rpm,"installed",deps));
  assert.deepEqual(await observeNativePackage(rpm,"updates",{...deps,rpmRepository:"unknown"}),{version:undefined,complete:false});
 });
+
+test("revision-aware managers retain exact evidence and never certify missing revisions",async()=>{
+  for(const [identity,revision] of [
+    [{manager:"flatpak",id:"org.example.App",scope:"user",source:"flathub",variant:"x86_64/stable"},"a".repeat(64)],
+    [{manager:"snap",id:"hello-world",scope:"system",source:"snap"},"42"]
+  ] as const){
+    const row={...identity,version:"2",revision};
+    const query=(packages:NativeQueryResult["packages"]):NativeObservationDependencies=>deps({query:async()=>({manager:identity.manager,packages,truncated:false})});
+    assert.deepEqual(await observeNativePackage(identity,"installed",query([row])),{version:"2",revision,complete:true});
+    assert.deepEqual(await observeNativePackage(identity,"updates",query([{...row,revision:undefined}])),{version:"2",complete:false});
+    assert.deepEqual(await observeNativePackage(identity,"updates",query([{...row,revision:"bad"}])),{version:"2",complete:false});
+    assert.deepEqual(await observeNativePackage(identity,"updates",query([])),{version:null,complete:true});
+    await assert.rejects(observeNativePackage(identity,"updates",query([row,{...row,revision:"bad"}])));
+  }
+});

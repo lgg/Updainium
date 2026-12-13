@@ -119,3 +119,20 @@ The private repository identity validator is shared by asset selection, IPC acce
 New local JSON exports and Gist writes are validated again in the native layer against the version 2 portable field allowlist, including nested preferences, appearance and paused public subscriptions. Native publication serializes the inspected JSON value, not uninspected input bytes; duplicate JSON keys cannot retain overwritten values in the exported artifact. The scheduled write authorization remains bound to the exact original reviewed input digest. Legacy v1 reads remain supported. Explicit user-authored text (for example labels or CSS) is still user content: do not put secrets in it.
 
 Scheduled Gist uploads debounce changed portable content: the same SHA-256 projection must be observed again at least 60 seconds later. Continuous edits restart the local observation without fetching the remote backup. The observation survives restart, is excluded from exports, and is cleared by restore, account/target changes, and durable write authorization. Clock rollback restarts the delay. Manual checks may skip this delay but never skip conflict or revision checks.
+
+Gist writes return the verified written revision alongside the existing summary. Automatic synchronization compares the post-write remote snapshot against that exact revision as well as the portable projection. A different or missing revision requires review even if the projection is identical. Before establishing a no-op baseline and after a confirmed write, synchronization observes the current local projection again; an intervening local edit is not silently marked synchronized. Credential and Gist write admission remains held by the actual blocking worker even if the IPC caller is cancelled.
+
+
+Manual uploads and automatic sync are distinct authorizations. After a successful manual upload to the configured sync Gist, Updainium checks the exact returned remote revision and portable content, then re-reads the current local portable catalog. Local changes made during upload remain pending instead of being reported as synchronized. A manual private backup does not enable automatic private-source synchronization; the separate consent is still required. A newer remote revision requires review, and cancellation or a changed account/selection does not authorize applying a late confirmation.
+
+
+New JSON exports are published exclusively: if another process creates the selected filename while the backup is staged, Updainium refuses replacement. Existing files explicitly selected for overwrite retain checked atomic replacement; this is not a lock or compare-and-swap against arbitrary concurrent external editors. Filesystems without exclusive publication support reject new exports instead of silently using an overwriting fallback.
+
+
+A merge preserves existing local installation routes and release credentials. If the matching incoming backup explicitly marks the source as originating in a private catalog, that provenance is retained (and cannot be cleared by a public backup), so later public export and automatic Gist consent checks remain conservative. Portable repository URLs must fit the native 4,096-byte identity limit and cannot contain control characters or surrounding whitespace.
+
+
+Shared Gist imports read the latest revision. A URL pinned to a historical revision is rejected rather than silently restoring current content; use the signed-in revision history to preview and restore an older revision. The portable sync hash treats derived GitHub repository labels with or without the generated hostname prefix as the same repository label, while preserving custom display labels. Existing baselines using the old derived-label projection can require a fresh no-write comparison or manual review.
+
+
+Repository backup identities and release-page links reject raw empty query/fragment delimiters, backslashes, embedded ASCII whitespace, missing HTTPS authority, and explicit user-info syntax even if a browser would normalize them. Legitimate percent-encoded path characters are preserved; an exact release tag may still contain encoded question/hash characters.

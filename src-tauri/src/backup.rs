@@ -18,13 +18,18 @@ fn fields(value:&Value,allowed:&[&str])->Result<(),String>{
     else{Err("Unexpected nonportable backup field.".into())}
 }
 fn strings(value:&Value)->bool{value.as_array().is_some_and(|items|items.iter().all(Value::is_string))}
-fn string_map(value:&Value)->bool{value.as_object().is_some_and(|items|items.iter().all(|(id,labels)|crate::external::valid_id(id)&&strings(labels)))}
-fn check_preferences(value:&Value)->Result<(),String>{
+fn string_map(value:&Value,ids:&std::collections::HashSet<&str>)->bool{value.as_object().is_some_and(|items|items.iter().all(|(id,labels)|ids.contains(id.as_str())&&strings(labels)))}
+fn check_preferences(value:&Value,ids:&std::collections::HashSet<&str>)->Result<(),String>{
     fields(value,&["sharedCatalogs","favorites","pinned","libraryOrganization","applicationView","sort","updateChecks"])?;
-    for key in ["favorites","pinned"]{if value.get(key).is_some_and(|v|!strings(v)){return Err("Invalid portable library IDs.".into());}}
+    for key in ["favorites","pinned"]{
+        if let Some(value)=value.get(key){
+            let mut seen=std::collections::HashSet::new();
+            if !value.as_array().is_some_and(|rows|rows.iter().all(|v|v.as_str().is_some_and(|id|ids.contains(id)&&seen.insert(id)))){return Err("Invalid or orphaned portable library IDs.".into());}
+        }
+    }
     if let Some(org)=value.get("libraryOrganization"){
         fields(org,&["categories","assignments","tags"])?;
-        if !strings(&org["categories"])||!string_map(&org["assignments"])||!string_map(&org["tags"]){return Err("Invalid portable organization.".into());}
+        if !strings(&org["categories"])||!string_map(&org["assignments"],ids)||!string_map(&org["tags"],ids){return Err("Invalid portable organization.".into());}
     }
     if let Some(view)=value.get("applicationView"){if !matches!(view.as_str(),Some("all"|"ignored")){return Err("Invalid library view.".into());}}
     if let Some(sort)=value.get("sort"){
@@ -38,7 +43,7 @@ fn check_preferences(value:&Value)->Result<(),String>{
         if let Some(apps)=checks.get("apps"){
             for (id,app) in apps.as_object().ok_or("Invalid portable app intervals.")?{
                 fields(app,&["interval"])?;
-                if !crate::external::valid_id(id)||!interval(&app["interval"]){return Err("Invalid portable app interval.".into());}
+                if !ids.contains(id.as_str())||!interval(&app["interval"]){return Err("Invalid portable app interval.".into());}
             }
         }
     }
@@ -75,28 +80,68 @@ pub(crate) fn outbound_backup(content:&str)->Result<String,String>{
         let value:crate::appearance::Appearance=serde_json::from_value(appearance.clone()).map_err(|_|"Invalid portable appearance.")?;
         value.validate()?;
     }
-    if let Some(plugins)=settings.get("plugins"){check_preferences(plugins)?;}
+    let classification:Value=serde_json::from_str(include_str!("../../src/lib/inventoryContract.json")).map_err(|_|"Invalid compiled inventory contract.")?;
     let sources=root["sources"].as_array().filter(|rows|rows.len()<=1000).ok_or("Invalid backup catalog.")?;
     let mut ids=std::collections::HashSet::new();
+    let mut urls=std::collections::HashSet::new();
     for row in sources{
-        fields(row,&["id","repo","url","privateProvider","packageIdentity","trackingOnly","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","skippedVersions","pinnedVersion","ignoredUntil","ignoreIndefinitely"])?;
+        fields(row,&["id","repo","url","privateProvider","privateCatalogOrigin","packageIdentity","trackingOnly","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","skippedVersions","pinnedVersion","ignoredUntil","ignoreIndefinitely"])?;
         let id=row["id"].as_str().filter(|id|crate::external::valid_id(id)).ok_or("Invalid backup source ID.")?;
         if !ids.insert(id)||!row["repo"].as_str().is_some_and(|v|!v.trim().is_empty()){return Err("Invalid or duplicate backup source.".into());}
         let url=row["url"].as_str().ok_or("Invalid backup source URL.")?;
-        if let Some(identity)=row.get("packageIdentity"){
+        let key=if let Some(identity)=row.get("packageIdentity"){
             fields(identity,&["manager","id","source","scope","variant"])?;
             if !crate::package_managers::valid_catalog_binding(row){return Err("Invalid native backup identity.".into());}
-        }else{crate::external::repository_url(url)?;}
+            crate::package_managers::catalog_identity_key(identity).ok_or("Invalid native backup identity.")?
+        }else{
+            let authority=url.get(..8).filter(|prefix|prefix.eq_ignore_ascii_case("https://")).and_then(|_|url.get(8..)).and_then(|rest|rest.split('/').next());
+            if authority.is_none_or(|value|value.is_empty()||value.contains('@'))||url.trim()!=url||
+                url.chars().any(|c|c=='\u{feff}'||c==' '||c=='\\'||c=='?'||c=='#'){
+                return Err("Invalid portable repository URL.".into());
+            }
+            let parsed=crate::external::repository_url(url)?;
+            let key=parsed.as_str().strip_suffix('/').unwrap_or(parsed.as_str());
+            if parsed.host_str()==Some("github.com"){key.to_lowercase()}else{key.to_owned()}
+        };
+        if !urls.insert(key){return Err("Duplicate portable backup source identity.".into());}
         for key in ["privateProvider","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","pinnedVersion","ignoredUntil"]{
             if row.get(key).is_some_and(|v|!v.is_string()){return Err("Invalid portable source field.".into());}
         }
+        for (key,choices) in [("assetArchitecture",&["auto","x86_64","aarch64","x86","arm"][..]),("assetPatternMode",&["exact","regex"][..]),("updateChannel",&["stable","pre-release","beta","alpha","nightly","custom"][..]),("versionExtractionSource",&["tag","asset"][..])]{
+            if row.get(key).is_some_and(|v|!v.as_str().is_some_and(|s|choices.contains(&s))){return Err("Invalid portable release preference.".into());}
+        }
+        for (field,section) in [("installationOrigin","origins"),("updateAuthority","authorities")]{
+            if row.get(field).is_some_and(|v|!v.as_str().is_some_and(|key|classification[section].as_object().is_some_and(|entries|entries.contains_key(key)))){
+                return Err("Invalid portable inventory classification.".into());
+            }
+        }
+        let bounded_pattern=|value:&Value,max:usize|value.as_str().is_some_and(|s|s.len()<=max&&!s.chars().any(char::is_control));
+        for key in ["releaseTagPattern","versionExtractionPattern"]{
+            if row.get(key).is_some_and(|v|!bounded_pattern(v,256)){return Err("Portable release pattern exceeds its bounds.".into());}
+        }
+        if row.get("assetPattern").is_some_and(|v|!bounded_pattern(v,if row["assetPatternMode"]=="exact"{1024}else{256})){
+            return Err("Portable filename pattern exceeds its bounds.".into());
+        }
+        if row["updateChannel"]=="custom"&&!row["releaseTagPattern"].as_str().is_some_and(|s|!s.trim_matches(|c:char|c.is_whitespace()||c=='\u{feff}').is_empty()){
+            return Err("Custom release channel requires a nonempty pattern.".into());
+        }
         for key in ["trackingOnly","ignoreIndefinitely"]{if row.get(key).is_some_and(|v|!v.is_boolean()){return Err("Invalid portable source flag.".into());}}
-        if row.get("skippedVersions").is_some_and(|v|!strings(v)){return Err("Invalid portable skipped versions.".into());}
+        let valid_tag=|value:&Value|value.as_str().is_some_and(|s|!s.trim().is_empty()&&s.len()<=1024&&!s.chars().any(char::is_control));
+        for key in ["pinnedVersion","skippedVersion"]{
+            if row.get(key).is_some_and(|v|!(key=="skippedVersion"&&v.as_str()==Some(""))&&!valid_tag(v)){return Err("Invalid portable version identity.".into());}
+        }
+        if let Some(value)=row.get("skippedVersions"){
+            let mut seen=std::collections::HashSet::new();
+            if !value.as_array().is_some_and(|rows|rows.len()<=1000&&rows.iter().all(|v|valid_tag(v)&&seen.insert(v.as_str().unwrap()))){return Err("Invalid portable skipped versions.".into());}
+        }
+        if row.get("ignoredUntil").is_some_and(|v|v.as_str().is_none_or(|s|!s.is_empty()&&crate::version_semantics::timestamp_ms(s).is_none())){return Err("Invalid portable ignore deadline.".into());}
+        if row.get("privateCatalogOrigin").is_some_and(|value|value.as_bool()!=Some(true)){return Err("Invalid private catalog provenance.".into());}
         if let Some(provider)=row.get("privateProvider"){
             let provider=serde_json::from_value::<crate::private_provider::Provider>(provider.clone()).map_err(|_|"Invalid private provider.")?;
             crate::private_provider::Scope::from_access(&crate::private_provider::PrivateAccess{provider,repository_url:url.to_owned()})?;
         }
     }
+    if let Some(plugins)=settings.get("plugins"){check_preferences(plugins,&ids)?;}
     let output=serde_json::to_string_pretty(&root).map_err(|_|"Could not encode portable backup.")?;
     validate_backup_size(&output)?;
     Ok(output)
@@ -136,6 +181,10 @@ fn destination_state(path:&Path)->Result<Option<fs::Metadata>,String>{
         Err(e)=>return Err(e.to_string()),
     };
     if !meta.is_file()||meta.file_type().is_symlink(){return Err("Backup destination must be an ordinary file.".into());}
+    #[cfg(unix)] {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink()!=1{return Err("Linked backup destinations are not supported.".into());}
+    }
     #[cfg(windows)] {
         use std::os::windows::fs::MetadataExt;
         if meta.file_attributes()&0x400!=0{return Err("Linked backup destinations are not supported.".into());}
@@ -173,27 +222,36 @@ fn write_export(selected:&Path,content:&str,protected:&[&Path])->Result<(),Strin
     let mut options=fs::OpenOptions::new();options.write(true).create_new(true);
     #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
     let mut file=options.open(&temporary).map_err(|e|e.to_string())?;
+    let mut published=false;
     let result=(||->Result<(),String>{
         file.write_all(content.as_bytes()).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;
         drop(file);
         if export_destination(selected,protected)?!=path||!same_destination(before.as_ref(),destination_state(&path)?.as_ref()){
             return Err("Backup destination changed during export; choose it again.".into());
         }
-        crate::external_store::replace_file(&temporary,&path).map_err(|e|e.to_string())?;
+        if before.is_none(){crate::external_store::publish_new_file(&temporary,&path)}
+        else{crate::external_store::replace_file(&temporary,&path)}
+            .map_err(|e|format!("Backup publication failed: {e}"))?;
+        published=true;
         #[cfg(unix)]
         fs::File::open(parent).and_then(|directory|directory.sync_all()).map_err(|e|format!("Backup was saved but directory durability could not be confirmed: {e}"))?;
         Ok(())
     })();
-    if result.is_err(){let _=fs::remove_file(&temporary);}
+    if result.is_err()&&!published{let _=fs::remove_file(&temporary);}
     result
 }
 
 fn read_import(path:&Path)->Result<String,String>{
-    let file=crate::open_regular_file(path)?;
-    if file.metadata().map_err(|e|e.to_string())?.len()>MAX_BACKUP_BYTES as u64{return Err("Backup exceeds the 5 MB limit.".into());}
+    let mut file=crate::open_regular_file(path)?;
+    let before=file.metadata().map_err(|e|e.to_string())?;
+    if before.len()>MAX_BACKUP_BYTES as u64{return Err("Backup exceeds the 5 MB limit.".into());}
     let mut content=String::new();
-    file.take((MAX_BACKUP_BYTES+1) as u64).read_to_string(&mut content).map_err(|e|e.to_string())?;
+    (&mut file).take((MAX_BACKUP_BYTES+1) as u64).read_to_string(&mut content).map_err(|e|e.to_string())?;
     validate_backup_size(&content)?;
+    let after=file.metadata().map_err(|e|e.to_string())?;
+    if content.len() as u64!=before.len()||!same_destination(Some(&before),Some(&after)){
+        return Err("Backup changed while being read; select it again.".into());
+    }
     Ok(content)
 }
 
@@ -201,6 +259,7 @@ fn read_import(path:&Path)->Result<String,String>{
 pub async fn export_settings_file(app: tauri::AppHandle, content: String) -> Result<bool, String> {
     let content=outbound_backup(&content)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=crate::admit_gui_mutation(&app)?;
         let selected = app
             .dialog()
             .file()
@@ -226,6 +285,7 @@ pub async fn export_catalog_file(app:tauri::AppHandle,content:String)->Result<bo
     let parsed:serde_json::Value=serde_json::from_str(&content).map_err(|_|"Invalid catalog JSON".to_owned())?;
     if parsed.get("format").and_then(|v|v.as_str())!=Some("updainium-catalog")||parsed.get("version").and_then(|v|v.as_u64())!=Some(1){return Err("Unsupported catalog format".into());}
     tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
         let selected=app.dialog().file().add_filter("JSON catalog",&["json"]).set_file_name("updainium-catalog.json").blocking_save_file();
         let Some(selected)=selected else{return Ok(false);};
         let path=selected.into_path().map_err(|e|e.to_string())?;
@@ -279,8 +339,47 @@ mod tests{
         assert!(outbound_backup(&native.to_string()).is_err());
         let mut bad=base.clone();bad["sources"][0]["privateProvider"]=json!("github");bad["sources"][0]["url"]=json!("https://example.com/owner/app");
         assert!(outbound_backup(&bad.to_string()).is_err());
+        for url in ["https://github.com/owner/a\tb".to_owned()," https://github.com/owner/app".to_owned(),"https://github.com/owner/app\u{0085}".to_owned(),format!("https://github.com/owner/{}","a".repeat(4096)),format!("https://github.com/owner/{}","é".repeat(2048))]{
+            let mut bad=base.clone();bad["sources"][0]["url"]=json!(url);assert!(outbound_backup(&bad.to_string()).is_err());
+        }
+        for url in ["https://github.com/owner/app?","https://github.com/owner/app#","https://github.com/owner\\app","https:github.com/owner/app","https:///github.com/owner/app","https://@github.com/owner/app","https://github.com/owner/app name"]{
+            let mut bad=base.clone();bad["sources"][0]["url"]=json!(url);assert!(outbound_backup(&bad.to_string()).is_err(),"{url}");
+        }
+        let mut dup=base.clone();dup["sources"].as_array_mut().unwrap().push(json!({"id":"other","repo":"Owner/App","url":"https://github.com/Owner/App/"}));
+        assert!(outbound_backup(&dup.to_string()).is_err());
+        let mut dup=base.clone();dup["sources"]=json!([
+            {"id":"a","repo":"winget/Vendor.App","url":"pkg://winget/Vendor.App?source=winget&scope=user","packageIdentity":{"manager":"winget","id":"Vendor.App","source":"winget","scope":"user"}},
+            {"id":"b","repo":"winget/vendor.app","url":"pkg://winget/vendor.app?source=winget&scope=user","packageIdentity":{"manager":"winget","id":"vendor.app","source":"winget","scope":"user"}}
+        ]);
+        assert!(outbound_backup(&dup.to_string()).is_err());
+        dup["sources"][1]["packageIdentity"]["scope"]=json!("machine");dup["sources"][1]["url"]=json!("pkg://winget/vendor.app?source=winget&scope=machine");
+        assert!(outbound_backup(&dup.to_string()).is_ok());
+        for (key,value) in [("assetArchitecture",json!("unknown")),("assetPatternMode",json!("broken")),("updateChannel",json!("invalid")),("versionExtractionSource",json!("other")),("pinnedVersion",json!("")),("skippedVersions",json!(["v1","v1"])),("ignoredUntil",json!("not a date"))]{
+            let mut bad=base.clone();bad["sources"][0][key]=value;assert!(outbound_backup(&bad.to_string()).is_err(),"{key}");
+        }
+        for (key,value) in [("installationOrigin",json!("invented")),("updateAuthority",json!("constructor")),("assetPattern",json!("a".repeat(257))),("releaseTagPattern",json!("é".repeat(129))),("versionExtractionPattern",json!("a\nb")),("updateChannel",json!("custom"))]{
+            let mut bad=base.clone();bad["sources"][0][key]=value;assert!(outbound_backup(&bad.to_string()).is_err(),"{key}");
+        }
+        let mut valid=base.clone();valid["sources"][0]["installationOrigin"]=json!("manual");valid["sources"][0]["updateAuthority"]=json!("vendor");
+        valid["settings"]["plugins"]=json!({"favorites":["app"],"libraryOrganization":{"categories":["Tools"],"assignments":{"app":["Tools"]},"tags":{"app":["local"]}},"updateChecks":{"apps":{"app":{"interval":"daily"}}}});
+        assert!(outbound_backup(&valid.to_string()).is_ok());
+        for prefs in [
+            json!({"favorites":["app","app"]}),json!({"pinned":["missing"]}),
+            json!({"libraryOrganization":{"categories":[],"assignments":{"missing":[]},"tags":{}}}),
+            json!({"updateChecks":{"apps":{"missing":{"interval":"daily"}}}})
+        ]{let mut bad=base.clone();bad["settings"]["plugins"]=prefs;assert!(outbound_backup(&bad.to_string()).is_err());}
         let duplicate=base.to_string().replace("\"repo\":\"owner/app\"","\"repo\":\"SHOULD-NOT-LEAK\",\"repo\":\"owner/app\"");
         let projected=outbound_backup(&duplicate).unwrap();assert!(!projected.contains("SHOULD-NOT-LEAK"));
+    }
+    #[test]fn new_backup_publication_never_replaces_a_late_destination(){
+        let root=fixture();
+        let temp=root.0.join("staged.json");let dest=root.0.join("chosen.json");
+        fs::write(&temp,b"new backup").unwrap();fs::write(&dest,b"appeared during export").unwrap();
+        assert!(crate::external_store::publish_new_file(&temp,&dest).is_err());
+        assert_eq!(fs::read(&temp).unwrap(),b"new backup");assert_eq!(fs::read(&dest).unwrap(),b"appeared during export");
+        fs::remove_file(&dest).unwrap();
+        crate::external_store::publish_new_file(&temp,&dest).unwrap();
+        assert!(!temp.exists());assert_eq!(fs::read(&dest).unwrap(),b"new backup");
     }
     #[test]fn atomic_backup_preserves_previous_export_and_protects_live_storage(){
         let root=fixture();
@@ -309,6 +408,9 @@ mod tests{
         let alias=root.0.join("alias.json");std::os::unix::fs::symlink(&live,&alias).unwrap();
         assert!(read_import(&alias).is_err());
         assert!(write_export(&alias,"other",&[]).is_err());
+        let hard=root.0.join("hard.json");fs::hard_link(&live,&hard).unwrap();
+        assert!(write_export(&hard,"other",&[]).is_err());
+        assert_eq!(fs::read(&live).unwrap(),b"live");
         let parent=root.0.join("parent");std::os::unix::fs::symlink(&config,&parent).unwrap();
         assert!(write_export(&parent.join("settings.json"),"other",&[&config]).is_err());
         assert_eq!(fs::read(&live).unwrap(),b"live");

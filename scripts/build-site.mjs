@@ -1,9 +1,10 @@
-import {cp,mkdir,mkdtemp,readFile,stat,lstat,writeFile,rm} from "node:fs/promises";
+import {mkdir,mkdtemp,readFile,stat,writeFile,rm} from "node:fs/promises";
+import {checkedSiteSource,readSiteSource} from "./site-source.mjs";
 import {tmpdir} from "node:os";
 import {dirname,join,resolve,sep} from "node:path";
 import {fileURLToPath} from "node:url";
 import {execFileSync} from "node:child_process";
-import {selectPackage,localeMetadata,siteRoutes,uiText} from "../site/site-model.js";
+import {selectPackage,localeMetadata,siteRoutes,uiText,parseSearchRows} from "../site/site-model.js";
 const root=fileURLToPath(new URL("../",import.meta.url));
 const pages=siteRoutes.map(row=>row.path+"index.html");
 const htmlEscape=s=>String(s).replace(/[&<>\x22\x27]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -32,16 +33,39 @@ export function makeIndex(htmlPages){
  }
  return rows;
 }
+export function markdownAnchors(markdown){
+ const anchors=new Set();let fence=null;
+ for(const line of markdown.split(/\r?\n/)){
+  const marker=/^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+  if(marker){
+   if(!fence){fence=marker;continue;}
+   if(marker[0]===fence[0]&&marker.length>=fence.length&&/^ {0,3}(?:`{3,}|~{3,})\s*$/.test(line))fence=null;
+   continue;
+  }
+  if(fence)continue;
+  const heading=/^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$/.exec(line)?.[1];
+  if(!heading)continue;
+  const base=heading.toLowerCase().replace(/[^\p{L}\p{N}\p{M}_ -]/gu,"").replace(/ /g,"-");
+  if(!base)continue;
+  let id=base,n=1;while(anchors.has(id))id=base+"-"+n++;
+  anchors.add(id);
+ }
+ return anchors;
+}
 async function checkRepositoryDoc(source,raw){
- const match=raw.match(/^https:\/\/github\.com\/lgg\/Updainium\/(blob|tree)\/(?:develop\/v1\.8\.0-core-management|v2\.0\.1)\/([^?#]+)(?:[#?].*)?$/);
+ const match=raw.match(/^https:\/\/github\.com\/lgg\/Updainium\/(blob|tree)\/(?:develop\/v1\.8\.0-core-management|v2\.0\.1)\/([^?#]+)(?:#([^?]+))?$/);
  if(!match)return;
- const path=resolve(source,decodeURIComponent(match[2]));
- if(!path.startsWith(source+sep))throw Error("Repository documentation path escapes source: "+raw);
- const meta=await lstat(path);
- if(meta.isSymbolicLink()||(match[1]==="blob"?!meta.isFile():!meta.isDirectory()))throw Error("Missing or unsafe repository documentation: "+raw);
+ const relative=decodeURIComponent(match[2]);
+ const path=await checkedSiteSource(source,relative,match[1]==="tree"?"directory":"file");
+ if(match[3]&&match[1]==="blob"&&path.endsWith(".md")&&!markdownAnchors((await readSiteSource(source,relative,2*1024*1024)).toString("utf8")).has(decodeURIComponent(match[3])))throw Error("Missing repository documentation anchor: "+raw);
 }
 async function checkLink(out,from,raw){
- if(/^(https:\/\/|updainium:)/.test(raw))return;
+ if(/^https:\/\//.test(raw)){
+  const url=new URL(raw);
+  if(url.username||url.password||url.port||/[\x00-\x20\x7f]/.test(raw))throw Error("Unsafe external link: "+raw);
+  return;
+ }
+ if(raw.startsWith("updainium:")&&!/[\x00-\x20\x7f]/.test(raw))return;
  if(/^[a-z][a-z0-9+.-]*:/i.test(raw)||raw.startsWith("//"))throw Error("Unsafe link: "+raw);
  const [path,hash]=raw.split("#");
  let target=path?resolve(dirname(from),decodeURIComponent(path.split("?")[0])):from;
@@ -110,14 +134,15 @@ export async function buildSite(source=root,{releaseTag=null}={}){
   for(const name of [...pages,"site.css","site.js","site-model.js","catalog-schema.json","example-catalog.json","robots.txt","sitemap.xml"]){
    const dest=join(out,name);
    await mkdir(dirname(dest),{recursive:true});
-   const input=join(source,"site",name);
-   const meta=await lstat(input);
-   if(!meta.isFile()||meta.isSymbolicLink())throw Error("Unsafe static source: "+name);
-   await cp(input,dest);
+   await writeFile(dest,await readSiteSource(source,"site/"+name,2*1024*1024),{flag:"wx"});
   }
   await mkdir(join(out,"assets"),{recursive:true});
-  for(const name of ["1.png","1-dark.png","2.png","2-dark.png","3.png","3-dark.png"]){const input=join(source,"static",name);if(!(await lstat(input)).isFile())throw Error("Unsafe screenshot: "+name);await cp(input,join(out,"assets",name));}
-  const example=join(source,"examples/theme/updainium-theme.json");if(!(await lstat(example)).isFile())throw Error("Unsafe theme example.");await cp(example,join(out,"example-theme.json"));
+  for(const name of ["1.png","1-dark.png","2.png","2-dark.png","3.png","3-dark.png"]){
+   const bytes=await readSiteSource(source,"static/"+name,32*1024*1024);
+   if(bytes.length<24||!bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))throw Error("Invalid screenshot PNG: "+name);
+   await writeFile(join(out,"assets",name),bytes,{flag:"wx"});
+  }
+  await writeFile(join(out,"example-theme.json"),await readSiteSource(source,"examples/theme/updainium-theme.json",2*1024*1024),{flag:"wx"});
   const htmlPages={};let links=0;
   for(const path of pages){
    const from=join(out,path);let html=await readFile(from,"utf8");
@@ -129,7 +154,7 @@ export async function buildSite(source=root,{releaseTag=null}={}){
    if(new Set(ids).size!==ids.length)throw Error("Duplicate ID: "+path);
    for(const m of html.matchAll(/\b(?:href|src|data-light|data-dark)=["']([^"']+)["']/g)){await checkLink(out,from,m[1]);await checkRepositoryDoc(source,m[1]);links++;}
   }
-  const index=makeIndex(htmlPages);
+  const index=parseSearchRows(makeIndex(htmlPages));
   for(const row of index)await checkLink(out,join(out,"index.html"),row.path);
   await writeFile(join(out,"search.json"),JSON.stringify(index,null,2)+"\n");
   await writeFile(join(out,".nojekyll"),"");

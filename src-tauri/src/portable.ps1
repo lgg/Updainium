@@ -155,16 +155,53 @@ function Read-Manifest([string]$root) {
 }
 function Write-Manifest([string]$root, $manifest) {
     $json = ConvertTo-Json -InputObject $manifest -Depth 6 -Compress
-    [IO.File]::WriteAllText((Join-Path $root $marker), $json, [Text.UTF8Encoding]::new($false))
+    $stream=[IO.File]::Open((Join-Path $root $marker),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try{$bytes=[Text.UTF8Encoding]::new($false).GetBytes($json);$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
 }
 function Copy-Safe([string]$from, [string]$to) {
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null
     [IO.File]::Copy($from, $to, $false)
+    Flush-File $to
+}
+function Flush-File([string]$path) {
+    $item=Check-Item $path
+    if(!$item -or $item.PSIsContainer){Fail "Cannot verify staged file before flushing: $path"}
+    $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::Read)
+    try{$stream.Flush($true)}finally{$stream.Dispose()}
+}
+# Assign the current user's ownership only to freshly created transaction objects.
+# Elevated Windows tokens may otherwise default new files to the Administrators group.
+function Set-StagedCurrentOwner([string]$path,[bool]$directory) {
+    if($path -ine $stage -and !$path.StartsWith($stage+'\',[StringComparison]::OrdinalIgnoreCase)){Fail 'Owner adjustment is restricted to transaction staging.'}
+    Check-Ancestors ([IO.Path]::GetDirectoryName($path))
+    $item=Check-Item $path
+    if(!$item -or [bool]$item.PSIsContainer -ne $directory){Fail 'Staged ownership target changed.'}
+    $null=[UpdainiumNativeMetadata]::Verify($path,$directory)
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    $before=Get-Acl -LiteralPath $path
+    if($before.GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $sid.Value){return}
+    $sections=[Security.AccessControl.AccessControlSections]::Group -bor [Security.AccessControl.AccessControlSections]::Access
+    $policy=$before.GetSecurityDescriptorSddlForm($sections)
+    $icacls=Join-Path $env:SystemRoot 'System32\icacls.exe'
+    $result=& $icacls $path /setowner ('*'+$sid.Value) /Q
+    if($LASTEXITCODE -ne 0){Fail "Cannot assign private staged ownership: $result"}
+    $after=Get-Acl -LiteralPath $path
+    if($after.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $sid.Value -or $after.GetSecurityDescriptorSddlForm($sections) -cne $policy){Fail 'Staged ownership adjustment altered access policy.'}
+}
+function Compare-UserSecurity([string]$source,[string]$target,[bool]$directory) {
+    $null=[UpdainiumNativeMetadata]::Verify($source,$directory)
+    $null=[UpdainiumNativeMetadata]::Verify($target,$directory)
+    $before=Get-Acl -LiteralPath $source
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    if($before.GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $sid.Value){Set-StagedCurrentOwner $target $directory}
+    $after=Get-Acl -LiteralPath $target
+    if(!$before -or !$after -or $before.Sddl -cne $after.Sddl){Fail "User-data access metadata differs at $source. The original installation remains unchanged; review ownership and permissions before retrying."}
 }
 function Preserve-Data([string]$old, $manifest, [string]$stage) {
     if (!$manifest) { return }
     Initialize-ReclaimMetadata
     $null=[UpdainiumNativeMetadata]::Verify($old,$true)
+    Compare-UserSecurity $old $stage $true
     $owned = @{}
     foreach ($f in $manifest.files) { $owned[[string]$f.path] = [string]$f.sha256 }
     foreach ($f in @(Safe-Entries $old)) {
@@ -176,15 +213,26 @@ function Preserve-Data([string]$old, $manifest, [string]$stage) {
         if ($f.PSIsContainer) {
             if (Test-Path -LiteralPath $target -PathType Leaf) { Fail "Package conflicts with an existing folder: $relative" }
             [IO.Directory]::CreateDirectory($target) | Out-Null
+            Compare-UserSecurity $f.FullName $target $true
             continue
         }
         $hash = Hash $f.FullName
-        if ($owned.ContainsKey($relative) -and $owned[$relative] -eq $hash) { continue }
+        if ($owned.ContainsKey($relative) -and $owned[$relative] -eq $hash) {
+            $replacement=Check-Item $target
+            if($replacement -and !$replacement.PSIsContainer){
+                Compare-UserSecurity $f.FullName $target $false
+            } else {
+                $null=Reclaim-Metadata $f.FullName $false
+            }
+            continue
+        }
         if (Test-Path -LiteralPath $target) {
             if (!(Test-Path -LiteralPath $target -PathType Leaf) -or (Hash $target) -ne $hash) {
                 Fail "Update would overwrite a user-created or modified file: $relative. Move it aside or back it up first."
             }
         } else { Copy-Safe $f.FullName $target }
+        if ((Hash $target) -ine $hash -or (Hash $f.FullName) -ine $hash){Fail "User data changed during staging: $relative"}
+        Compare-UserSecurity $f.FullName $target $false
     }
 }
 function Extract-Zip([string]$archive, [string]$stage, [string]$expectedHash) {
@@ -401,6 +449,44 @@ function Test-PackageIntact([string]$root, $manifest) {
     }
     return $true
 }
+function Tree-SecurityEvidence([string]$path,[bool]$directory){
+    $null=Check-Item $path
+    $attributes=[UpdainiumNativeMetadata]::Verify($path,$directory)
+    $acl=Get-Acl -LiteralPath $path
+    if(!$acl -or !$acl.Sddl){Fail 'Portable access metadata cannot be verified.'}
+    return ([string]$attributes+'|'+$acl.Sddl)
+}
+function Staged-TreeDigest([string]$root,[bool]$includeSecurity=$false) {
+    if($includeSecurity){Initialize-ReclaimMetadata}
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $bytes=0L
+    $entries = @(Safe-Entries $root | ForEach-Object {
+        if($includeSecurity){
+            if($clock.Elapsed.TotalSeconds -gt 180){Fail 'Portable tree evidence time budget exceeded.'}
+            if(!$_.PSIsContainer){$bytes += [long]$_.Length;if($bytes -gt 16GB){Fail 'Portable tree evidence size budget exceeded.'}}
+        }
+        $relative = Rel $root $_.FullName
+        if ($relative -ceq $marker) {
+            if ($_.PSIsContainer) { Fail 'Invalid manifest in staged tree.' }
+        } else { $relative = Relative-Path $relative }
+        $entry=[ordered]@{path=$relative;kind=$(if($_.PSIsContainer){'directory'}else{'file'});sha256=$(if($_.PSIsContainer){''}else{Hash $_.FullName})}
+        if($includeSecurity){$entry['security']=Tree-SecurityEvidence $_.FullName ([bool]$_.PSIsContainer)}
+        [pscustomobject]$entry
+    } | Sort-Object -Property path -CaseSensitive)
+    $raw = if($includeSecurity){
+        if($clock.Elapsed.TotalSeconds -gt 180){Fail 'Portable tree evidence time budget exceeded.'}
+        ConvertTo-Json -InputObject ([ordered]@{root=(Tree-SecurityEvidence $root $true);entries=$entries}) -Depth 5 -Compress
+    }else{ConvertTo-Json -InputObject $entries -Depth 4 -Compress}
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($raw))).Replace('-','')}finally{$sha.Dispose()}
+}
+function Test-StagedManifest([string]$root,$manifest,[string]$operation) {
+    if (!$manifest) { return $false }
+    if ($operation -eq 'uninstall' -or (!$operation -and !$manifest.version)) {
+        return (!$manifest.version -and !$manifest.executable -and @($manifest.files).Count -eq 0)
+    }
+    return (Test-PackageIntact $root $manifest)
+}
 function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
     $transaction = Check-Item $txn
     if (!$transaction) { return }
@@ -420,7 +506,7 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
     if ($journalItem.PSIsContainer) { Fail 'Invalid portable transaction journal.' }
     $journal = (Read-BoundedText $journalPath 64KB) | ConvertFrom-Json
     $sameSource = if ($journal.sourceUrl) { Same-Source $journal.sourceUrl $inputData.sourceUrl } else { $journal.sourceId -ceq $inputData.sourceId }
-    if ($journal.schema -ne 1 -or !$sameSource -or $journal.directoryKey -cne $key) {
+    if ($journal.schema -ne 1 -or !$sameSource -or $journal.directoryKey -cne $key -or ($journal.operation -and $journal.operation -notin @('install','rollback','uninstall'))) {
         Fail 'Portable transaction belongs to a different application.'
     }
     foreach ($child in Get-ChildItem -LiteralPath $txn -Force) {
@@ -441,7 +527,7 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
     foreach ($item in @($stageItem, $currentItem, $retiredItem)) {
         if ($item -and !$item.PSIsContainer) { Fail 'Invalid portable transaction layout.' }
     }
-    if ($stageItem -or !$rootItem) {
+    if ($stageItem -or !$rootItem -or ($journal.snapshotId -and !$readyItem)) {
         # The staged tree was not promoted. Restore the original installation.
         if ($currentItem) {
             if ($rootItem) { Fail 'Ambiguous portable recovery: both current and original directories exist.' }
@@ -454,8 +540,17 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
             [IO.Directory]::Move($retired, $backup)
         }
     } else {
-        # The stage was promoted; finish rotating the previous version before cleanup.
-        $null = Read-Manifest $root
+        # The stage was promoted; verify its package before rotating or retiring original evidence.
+        $promotedManifest = Read-Manifest $root
+        if (!(Test-StagedManifest $root $promotedManifest ([string]$journal.operation))) { Fail "Promoted portable package integrity is uncertain. Original and recovery transaction remain protected: $txn" }
+        if($journal.operation){
+            if(!$readyItem){Fail "Promoted portable tree has no durability evidence."}
+            $readyEvidence=(Read-BoundedText $readyPath 4KB)|ConvertFrom-Json
+            if($readyEvidence.schema -notin @(2,3) -or $readyEvidence.digest -notmatch '^[a-fA-F0-9]{64}$' -or ($journal.readySchema -and $readyEvidence.schema -ne $journal.readySchema) -or (Staged-TreeDigest $root ($readyEvidence.schema -eq 3)) -ine $readyEvidence.digest){Fail "Promoted tree differs from the flushed staging evidence. Original and recovery transaction remain protected: $txn"}
+            if($readyEvidence.schema -eq 3 -and $currentItem){
+                if($readyEvidence.originalDigest -notmatch '^[a-fA-F0-9]{64}$' -or (Staged-TreeDigest $current $true) -ine $readyEvidence.originalDigest){Fail "Original portable tree changed during promotion. Recovery transaction remains protected: $txn"}
+            }
+        }
         if ($currentItem) {
             $oldManifest = Read-Manifest $current
             if (Test-PackageIntact $current $oldManifest) {
@@ -569,12 +664,24 @@ function Move-CompareSecurity([string]$source,[string]$target,$entries){
     }
 }
 function Move-Stage([string]$folder,$item){
-    if(!(Check-Item $folder)){[IO.Directory]::CreateDirectory($folder)|Out-Null}
+    Initialize-ReclaimMetadata
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    if(!(Check-Item $folder)){
+        [IO.Directory]::CreateDirectory($folder)|Out-Null
+        if((Get-Acl -LiteralPath $item.from).GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $sid.Value){Set-StagedCurrentOwner $folder $true}
+    }
     Check-Ancestors $folder
     foreach($e in $item.entries){
         if($moveClock.Elapsed.TotalSeconds -gt 180){Fail 'Relocation time limit exceeded.'}
         $target=Join-Path $folder $e.path
-        if($e.kind -eq 'directory'){[IO.Directory]::CreateDirectory($target)|Out-Null;Check-Ancestors $target;continue}
+        if($e.kind -eq 'directory'){
+            if(!(Check-Item $target)){
+                [IO.Directory]::CreateDirectory($target)|Out-Null
+                if((Get-Acl -LiteralPath (Join-Path $item.from $e.path)).GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $sid.Value){Set-StagedCurrentOwner $target $true}
+            }
+            Check-Ancestors $target
+            continue
+        }
         Check-Ancestors ([IO.Path]::GetDirectoryName($target))
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))|Out-Null
         if(!(Check-Item $target)){
@@ -582,6 +689,7 @@ function Move-Stage([string]$folder,$item){
                 $stream=[IO.File]::Open($target,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
                 try{$data=[Text.UTF8Encoding]::new($false).GetBytes($item.manifest);$stream.Write($data,0,$data.Length);$stream.Flush($true)}finally{$stream.Dispose()}
             }else{[IO.File]::Copy((Join-Path $item.from $e.path),$target,$false)}
+            if((Get-Acl -LiteralPath (Join-Path $item.from $e.path)).GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $sid.Value){Set-StagedCurrentOwner $target $false}
         }
         $hash=if($e.path -ieq $marker){Move-TextHash $item.manifest}else{$e.hash}
         if((Move-Hash $target) -cne $hash){Fail 'Staged copy is incomplete or modified. Original files are retained.'}
@@ -970,18 +1078,41 @@ function Reclaim-Managed([string]$root,[string]$backup){
         return $preview
     }finally{if($destLocked){$destMutex.ReleaseMutex()};$destMutex.Dispose()}
 }
-function Verify-StartupPackage([string]$root,$manifest) {
-    if (!$manifest -or !$manifest.version -or !$manifest.executable -or !$manifest.sourceUrl -or !$manifest.directoryKey) { return $false }
+function Review-StartupPackage([string]$root,$manifest,[bool]$preview=$false) {
+    if (!$manifest -or !$manifest.version -or !$manifest.executable -or !$manifest.sourceUrl -or !$manifest.directoryKey) { Fail 'Login launch requires a complete source-bound managed package.' }
     $moveClock=[Diagnostics.Stopwatch]::StartNew()
     $owned=@{}
     foreach($f in $manifest.files){$owned[(Relative-Path ([string]$f.path))]=[string]$f.sha256}
-    $seen=0
+    $seen=0;$total=0L;$data=@()
     foreach($item in @(Move-Inventory $root)){
         if($item.kind -ne 'file' -or $item.path -ieq $marker){continue}
-        if(!$owned.ContainsKey($item.path) -or $item.hash -ine $owned[$item.path]){return $false}
-        $seen++
+        if($owned.ContainsKey($item.path)){
+            if($item.hash -ine $owned[$item.path]){Fail "Managed package file changed: $($item.path)"}
+            $seen++;continue
+        }
+        # Extra bytes are not package authority. Accept only individually
+        # reviewed bounded UTF-8 data, never unknown binary or script files.
+        $ext=[IO.Path]::GetExtension([string]$item.path).ToLowerInvariant()
+        if($ext -notin @('.json','.ini','.cfg','.conf','.txt','.log','.yaml','.yml','.xml','.toml','.csv')){Fail "Unknown non-data file prevents login launch: $($item.path)"}
+        $total += [long]$item.bytes
+        if($data.Count -ge 32 -or $item.bytes -gt 16384 -or $total -gt 65536){Fail 'Extra login data exceeds the review budget.'}
+        $path=Join-Path $root (Relative-Path ([string]$item.path))
+        $text=[string](Read-BoundedText $path 16384)
+        if($text -match '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]'){Fail "Non-text or ambiguous login data: $($item.path)"}
+        if((Move-Hash $path) -cne $item.hash){Fail "Login data changed during review: $($item.path)"}
+        $data+= [pscustomobject][ordered]@{path=[string]$item.path;bytes=[long]$item.bytes;sha256=([string]$item.hash).ToLowerInvariant();text=$(if($preview){$text}else{''})}
     }
-    return ($seen -eq $owned.Count)
+    if($seen -ne $owned.Count){Fail 'Managed package files are missing.'}
+    $data=@($data|Sort-Object -Property path -CaseSensitive)
+    $identity=@($data|ForEach-Object{[pscustomobject][ordered]@{path=$_.path;bytes=$_.bytes;sha256=$_.sha256}})
+    $revision=if($data.Count){(Move-TextHash (ConvertTo-Json -InputObject $identity -Depth 4 -Compress)).ToLowerInvariant()}else{$null}
+    return [pscustomobject]@{revision=$revision;files=$data}
+}
+function Verify-StartupPackage([string]$root,$manifest) {
+    $review=Review-StartupPackage $root $manifest
+    $expected=$inputData.startupDataRevision
+    if($null -eq $review.revision){return ($null -eq $expected)}
+    return ($expected -is [string] -and $expected -cmatch '^[a-f0-9]{64}$' -and $review.revision -ceq $expected)
 }
 function Prepare-Launch([string]$root, [string]$backup) {
     $state = State $root $backup
@@ -1048,6 +1179,9 @@ try {
             if ($inputData.checkRunning -eq $true -and $state.executable) { $state.running = @(Running-Processes $root).Count -gt 0 }
             $state | ConvertTo-Json -Depth 5 -Compress; exit 0
         }
+        if ($inputData.operation -eq 'startup-review') {
+            Review-StartupPackage $root $old $true | ConvertTo-Json -Depth 5 -Compress; exit 0
+        }
         if ($inputData.operation -eq 'launch') { Prepare-Launch $root $backup | ConvertTo-Json -Depth 5 -Compress; exit 0 }
         if ($inputData.operation -eq 'relocate') { Move-Managed $root $backup $old | ConvertTo-Json -Depth 5 -Compress; exit 0 }
         if ($inputData.operation -notin @('install', 'rollback', 'uninstall')) { Fail 'Unsupported portable operation.' }
@@ -1076,7 +1210,7 @@ try {
         [IO.Directory]::CreateDirectory($parent) | Out-Null
         [IO.Directory]::CreateDirectory($txn) | Out-Null
         $snapshotId = [DateTime]::UtcNow.Ticks.ToString('D19') + '-' + [Guid]::NewGuid().ToString('N')
-        $journal = @{ schema = 1; sourceId = $inputData.sourceId; sourceUrl = $inputData.sourceUrl; directoryKey = $key; retention = $retention; retentionBudgetGiB = $budgetGiB; snapshotId = $snapshotId; selectedSnapshot = $selectedSnapshot } | ConvertTo-Json -Compress
+        $journal = @{ schema = 1; sourceId = $inputData.sourceId; sourceUrl = $inputData.sourceUrl; directoryKey = $key; retention = $retention; retentionBudgetGiB = $budgetGiB; snapshotId = $snapshotId; selectedSnapshot = $selectedSnapshot; operation = [string]$inputData.operation; readySchema = 3 } | ConvertTo-Json -Compress
         $pending = Join-Path $txn 'transaction.pending'
         $stream = [IO.File]::Open($pending, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
         try {
@@ -1147,11 +1281,26 @@ try {
                     if (!$original.ContainsKey($file.path) -or $original[$file.path] -ine $file.sha256) { Fail 'The release does not match the installed package manifest.' }
                 }
             }
+            $originalDigest=if(Check-Item $root){Staged-TreeDigest $root $true}else{$null}
+            Initialize-ReclaimMetadata
+            $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+            $privateStage=!$old -or (Get-Acl -LiteralPath $root).GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $sid.Value
+            if($privateStage){
+                Set-StagedCurrentOwner $stage $true
+                foreach($entry in @(Safe-Entries $stage)){Set-StagedCurrentOwner $entry.FullName ([bool]$entry.PSIsContainer)}
+            }
             Preserve-Data $root $old $stage
             Write-Manifest $stage $manifest
+            if($privateStage){Set-StagedCurrentOwner (Join-Path $stage $marker) $false}
+            $stagedManifest = Read-Manifest $stage
+            if (!(Test-StagedManifest $stage $stagedManifest ([string]$inputData.operation))) { Fail "Staged portable package does not match its manifest." }
+            foreach($file in @(Safe-Tree $stage)){Flush-File $file.FullName}
+            $readyDigest=Staged-TreeDigest $stage $true
             Assert-Stopped $root
+            $currentDigest=if(Check-Item $root){Staged-TreeDigest $root $true}else{$null}
+            if($originalDigest -cne $currentDigest){Fail 'Original portable tree changed during staging; no files were promoted.'}
             $readyStream = [IO.File]::Open((Join-Path $txn 'ready'), [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-            try { $readyStream.WriteByte(1); $readyStream.Flush($true) } finally { $readyStream.Dispose() }
+            try { $readyBytes=[Text.Encoding]::UTF8.GetBytes((@{schema=3;digest=$readyDigest;originalDigest=$originalDigest}|ConvertTo-Json -Compress));$readyStream.Write($readyBytes,0,$readyBytes.Length);$readyStream.Flush($true) } finally { $readyStream.Dispose() }
             if (Check-Item $root) { [IO.Directory]::Move($root, $current) }
             [IO.Directory]::Move($stage, $root)
         } finally {

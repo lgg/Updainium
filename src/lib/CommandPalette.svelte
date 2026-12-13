@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import {hasBlockingModal} from "./modalScope.ts";
   import { executeCommand, findCommands, onCommandsChanged, registerCommand, type Command } from "./commands";
   import { showSnackbar } from "./snackbar.svelte";
   import { t } from "./i18n.ts";
@@ -8,7 +9,9 @@
   let query = $state("");
   let selected = $state(0);
   let input = $state<HTMLInputElement>();
+  let dialog = $state<HTMLDialogElement>();
   let previousFocus:HTMLElement|null=null;
+  let composing=false;
 
   let registryRevision=$state(0);
   const commands = $derived.by(()=>{
@@ -18,7 +21,7 @@
   });
 
   function openPalette(): void {
-    if(document.querySelector("dialog[open], .mdc-dialog--open")||Array.from(document.querySelectorAll<HTMLElement>("[role=dialog][aria-modal=true]")).some(node=>node.getClientRects().length>0&&getComputedStyle(node).visibility!=="hidden"&&node.getAttribute("aria-hidden")!=="true"))return;
+    if(hasBlockingModal())return;
     previousFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
     query = "";
     selected = 0;
@@ -27,7 +30,9 @@
 
   function closePalette(): void {
     open = false;
-    if(previousFocus?.isConnected)previousFocus.focus();
+    composing=false;
+    if(dialog?.open)dialog.close();
+    if(previousFocus?.isConnected)previousFocus.focus({preventScroll:true});
     previousFocus=null;
   }
 
@@ -51,7 +56,9 @@
   }
 
   function onKeydown(event: KeyboardEvent): void {
-    if(event.key==="Tab"){event.preventDefault();return;}
+    if(composing||event.isComposing||event.keyCode===229)return;
+    if(event.repeat&&event.key==="Enter"){event.preventDefault();return;}
+    if(event.key==="Tab"){event.preventDefault();input?.focus({preventScroll:true});return;}
     if (event.key === "Escape") {
       event.preventDefault();
       closePalette();
@@ -68,6 +75,7 @@
       return;
     }
     if (event.key === "Enter") {
+      if(event.target!==input)return;
       event.preventDefault();
       const command = commands[selected];
       if (command) void runCommand(command);
@@ -75,7 +83,17 @@
   }
 
   $effect(() => {
-    if (open) input?.focus({preventScroll:true});
+    if(!open||!dialog)return;
+    try{
+      if(!dialog.open){
+        if(hasBlockingModal()){closePalette();return;}
+        dialog.showModal();
+      }
+      input?.focus({preventScroll:true});
+    }catch(error){
+      closePalette();
+      showSnackbar(String(error),6000,"error");
+    }
   });
 
   $effect(()=>{if(open&&commands[selected])document.getElementById(`command-${selected}`)?.scrollIntoView({block:"nearest"});});
@@ -94,14 +112,17 @@
 </script>
 
 {#if open}
-  <div
+  <dialog
+    bind:this={dialog}
     class="palette-backdrop"
-    role="presentation"
+    aria-label={t("commandPalette.title")}
+    oncancel={(event)=>{event.preventDefault();if(!composing)closePalette();}}
+    onkeydown={onKeydown}
     onclick={(event) => {
       if (event.target === event.currentTarget) closePalette();
     }}
   >
-    <div class="palette" role="dialog" aria-modal="true" aria-label={t("commandPalette.title")}>
+    <div class="palette">
       <div class="palette-input-row">
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" aria-hidden="true" width="24" height="24">
           <defs>
@@ -118,7 +139,8 @@
           bind:this={input}
           bind:value={query}
           oninput={onInput}
-          onkeydown={onKeydown}
+          oncompositionstart={()=>{composing=true;}}
+          oncompositionend={()=>{composing=false;}}
           placeholder={t("commandPalette.placeholder")}
           aria-label={t("commandPalette.search")}
           role="combobox"
@@ -141,6 +163,7 @@
             role="option"
             aria-selected={index === selected}
             tabindex="-1"
+            onmousedown={(event)=>event.preventDefault()}
             onclick={() => runCommand(command)}
             onmousemove={() => (selected = index)}
           >
@@ -159,18 +182,30 @@
         <span><kbd>Esc</kbd> {t("commandPalette.close")}</span>
       </div>
     </div>
-  </div>
+  </dialog>
 {/if}
 
 <style>
   .palette-backdrop {
     position: fixed;
-    z-index: 50;
     inset: 0;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    box-sizing: border-box;
+    padding: 12vh 16px 16px;
+    background: transparent;
+    overflow: auto;
+  }
+  .palette-backdrop[open] {
     display: flex;
     align-items: flex-start;
     justify-content: center;
-    padding: 12vh 16px 16px;
+  }
+  .palette-backdrop::backdrop {
     background: rgb(20 16 24 / 35%);
     backdrop-filter: blur(3px);
   }

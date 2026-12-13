@@ -44,7 +44,22 @@ pub(crate) fn device_config_dir()->Result<PathBuf,String>{
 /// One writer per device catalog. The operating system releases the lease when
 /// the process exits, including crashes. Never unlink the lease file.
 pub(crate) struct CatalogLease { _file: fs::File }
+pub(crate) const CATALOG_BUSY:&str="Catalog writer is busy.";
 impl CatalogLease {
+    pub(crate) fn acquire_wait(directory:&Path,budget:std::time::Duration)->Result<Self,String>{
+        let started=std::time::Instant::now();
+        loop{
+            match Self::acquire(directory){
+                Ok(lease)=>return Ok(lease),
+                Err(error) if error=="Catalog writer is busy."=>{
+                    let remaining=budget.saturating_sub(started.elapsed());
+                    if remaining.is_zero(){return Err(CATALOG_BUSY.into());}
+                    std::thread::sleep(remaining.min(std::time::Duration::from_millis(250)));
+                },
+                Err(error)=>return Err(error),
+            }
+        }
+    }
     pub(crate) fn acquire(directory:&Path)->Result<Self,String>{
         fs::create_dir_all(directory).map_err(|_|"Cannot create catalog directory.")?;
         let path=directory.join(".catalog-writer.lock");
@@ -58,21 +73,26 @@ impl CatalogLease {
             use std::os::windows::fs::OpenOptionsExt;
             options.share_mode(0).custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
         }
-        let file=options.open(path).map_err(|e|{
+        let file=options.open(&path).map_err(|e|{
             if matches!(e.raw_os_error(),Some(32|33)) {"Catalog writer is busy.".to_owned()}else{"Cannot open catalog writer lease.".to_owned()}
         })?;
         let meta=file.metadata().map_err(|_|"Cannot inspect catalog writer lease.")?;
         if !meta.is_file(){return Err("Invalid catalog writer lease.".into());}
         #[cfg(windows)] {
-            use std::os::windows::fs::MetadataExt;
-            if meta.file_attributes()&0x400!=0{return Err("Invalid catalog writer lease.".into());}
+            use std::os::windows::{fs::MetadataExt,io::AsRawHandle};
+            use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle,BY_HANDLE_FILE_INFORMATION};
+            let mut identity:BY_HANDLE_FILE_INFORMATION=unsafe{std::mem::zeroed()};
+            if meta.file_attributes()&0x400!=0||unsafe{GetFileInformationByHandle(file.as_raw_handle(),&mut identity)}==0||identity.nNumberOfLinks!=1{return Err("Invalid or linked catalog writer lease.".into());}
         }
         #[cfg(unix)] {
-            use std::os::fd::AsRawFd;
+            use std::os::{fd::AsRawFd,unix::fs::MetadataExt};
+            if meta.uid()!=unsafe{libc::geteuid()}||meta.mode()&0o077!=0||meta.nlink()!=1{return Err("Catalog writer lease is not an owner-only regular file.".into());}
             if unsafe{libc::flock(file.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0 {
                 let error=std::io::Error::last_os_error();
                 return Err(if error.kind()==std::io::ErrorKind::WouldBlock{"Catalog writer is busy."}else{"Cannot acquire catalog writer lease."}.into());
             }
+            let named=fs::symlink_metadata(&path).map_err(|_|"Catalog writer lease path disappeared.")?;
+            if !named.is_file()||named.dev()!=meta.dev()||named.ino()!=meta.ino()||named.nlink()!=1{return Err("Catalog writer lease changed during admission.".into());}
         }
         Ok(Self{_file:file})
     }
@@ -84,14 +104,19 @@ pub fn now_ms() -> u64 {
 
 #[cfg(windows)]
 pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    move_file_windows(from,to,true)
+}
+#[cfg(windows)]
+fn move_file_windows(from: &Path,to: &Path,replace:bool)->std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" { fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32; }
     let from: Vec<_> = from.as_os_str().encode_wide().chain(Some(0)).collect();
     let to: Vec<_> = to.as_os_str().encode_wide().chain(Some(0)).collect();
-    // MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH; same-volume atomic replacement.
+    // MOVEFILE_WRITE_THROUGH, optionally MOVEFILE_REPLACE_EXISTING.
+    let flags=0x8|if replace{0x1}else{0};
     for attempt in 0..5 {
-        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0x1 | 0x8) } != 0 { return Ok(()); }
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } != 0 { return Ok(()); }
         let err = std::io::Error::last_os_error();
         if attempt == 4 || !matches!(err.raw_os_error(), Some(5 | 32 | 33)) { return Err(err); }
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -100,6 +125,28 @@ pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 #[cfg(not(windows))]
 pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> { fs::rename(from, to) }
+
+/// Publish a newly chosen file without replacing a destination that appeared
+/// after review. Unsupported filesystems fail closed rather than using rename.
+#[cfg(windows)]
+pub(crate) fn publish_new_file(from:&Path,to:&Path)->std::io::Result<()>{
+    move_file_windows(from,to,false)
+}
+#[cfg(any(target_os="linux",target_os="macos"))]
+pub(crate) fn publish_new_file(from:&Path,to:&Path)->std::io::Result<()>{
+    use std::{ffi::CString,os::unix::ffi::OsStrExt};
+    let convert=|p:&Path|CString::new(p.as_os_str().as_bytes()).map_err(|_|std::io::Error::new(std::io::ErrorKind::InvalidInput,"Invalid publication path."));
+    let from=convert(from)?;let to=convert(to)?;
+    #[cfg(target_os="linux")]
+    let result=unsafe{libc::syscall(libc::SYS_renameat2,libc::AT_FDCWD,from.as_ptr(),libc::AT_FDCWD,to.as_ptr(),libc::RENAME_NOREPLACE)};
+    #[cfg(target_os="macos")]
+    let result=unsafe{libc::renamex_np(from.as_ptr(),to.as_ptr(),libc::RENAME_EXCL)};
+    if result==0{Ok(())}else{Err(std::io::Error::last_os_error())}
+}
+#[cfg(not(any(windows,target_os="linux",target_os="macos")))]
+pub(crate) fn publish_new_file(_: &Path,_: &Path)->std::io::Result<()>{
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"Exclusive file publication unavailable."))
+}
 
 fn read_settings_bytes(directory: &Path) -> Result<Option<Vec<u8>>, String> {
     let path=directory.join("settings.json");
@@ -159,6 +206,7 @@ pub(crate) fn settings_snapshot(directory:&Path)->Result<SettingsSnapshot,String
     };
     Ok(SettingsSnapshot{content,revision,invalid_utf8})
 }
+pub(crate) fn settings_revision(directory:&Path)->Result<String,String>{Ok(revision(read_settings_bytes(directory)?.as_deref()))}
 pub(crate) fn require_revision(directory:&Path,expected:&str)->Result<(),String>{
     if revision(read_settings_bytes(directory)?.as_deref())!=expected{
         return Err("Settings changed on disk. Restart Updainium and review the current catalog before saving again.".into());
@@ -219,6 +267,11 @@ pub(crate) fn write_settings_checked(directory:&Path,content:&str,expected:&str)
     require_revision(directory,expected)?;
     crate::package_managers::guard_native_catalog_write(directory,&value)?;
     let _shortcut_guard=crate::shortcuts::guard_catalog_write(directory,&value)?;
+    let next_revision=content_revision(content);
+    if next_revision==expected {
+        require_revision(directory,expected)?;
+        return Ok(next_revision);
+    }
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let temp = directory.join(format!(".settings-{}-{}-{}.tmp", std::process::id(), now_ms(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -236,7 +289,7 @@ pub(crate) fn write_settings_checked(directory:&Path,content:&str,expected:&str)
         require_revision(directory,expected)?;
         replace_file(&temp,&path).map_err(|e|e.to_string())?;
         #[cfg(unix)] { fs::File::open(directory).and_then(|file|file.sync_all()).map_err(|e|format!("Settings were replaced but directory durability could not be confirmed: {e}"))?; }
-        Ok(content_revision(content))
+        Ok(next_revision)
     })();
     if result.is_err() { let _ = fs::remove_file(&temp); }
     result
@@ -371,7 +424,7 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
     let update_authority=source["updateAuthority"].as_str().filter(|v|provenance["authorities"].get(*v).is_some()).map(str::to_owned);
     Some(Entry {
         installation_origin,update_authority,policy_blocked,ignored,lifecycle_allowed:!invalid_route&&crate::tracked_authority::allowed(source)&&source["trackingOnly"].as_bool()!=Some(true),
-        id, name, source_url: if source["privateProvider"].is_null(){safe_source_url(&source["url"])}else{None},
+        id, name, source_url: if source["privateProvider"].is_null()&&source["privateCatalogOrigin"].is_null(){safe_source_url(&source["url"])}else{None},
         package_identity: native_identity,
         installed_version: installed, latest_version: latest,
         update_state, portable: !invalid_route&&source["portableDirectory"].as_str().is_some_and(|p| !p.is_empty()),
@@ -546,6 +599,18 @@ pub fn history(directory: &Path, id: Option<&str>) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(unix,windows))]
+    #[test]
+    fn bounded_lease_retry_does_not_replace_an_active_writer(){
+        let dir=std::env::temp_dir().join(format!("updainium-lease-retry-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let owner=CatalogLease::acquire(&dir).unwrap();
+        assert_eq!(CatalogLease::acquire_wait(&dir,std::time::Duration::ZERO).err().as_deref(),Some(CATALOG_BUSY));
+        assert!(dir.join(".catalog-writer.lock").is_file());
+        drop(owner);
+        let next=CatalogLease::acquire_wait(&dir,std::time::Duration::ZERO).unwrap();
+        drop(next);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn projection_is_whitelisted_and_stale_is_not_up_to_date() {
         let s = json!({"id":"app-1","repo":"github.com/a/b","url":"https://github.com/a/b",
@@ -671,6 +736,15 @@ mod tests {
         assert_eq!(result["entries"][0]["evidence"],"gdk-association");
         assert!(!result.to_string().contains("private"));
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn private_catalog_provenance_redacts_url_independently_of_authentication(){
+        let mut source=json!({"id":"app-1","repo":"github.com/owner/example","url":"https://github.com/owner/example","privateCatalogOrigin":true});
+        assert!(project(&source,0).unwrap().source_url.is_none());
+        source["privateCatalogOrigin"]=json!(false);
+        assert!(project(&source,0).unwrap().source_url.is_none());
+        source.as_object_mut().unwrap().remove("privateCatalogOrigin");
+        assert_eq!(project(&source,0).unwrap().source_url.as_deref(),Some("https://github.com/owner/example"));
     }
     #[test]
     fn native_projection_is_allowlisted_and_private_url_not_exported(){
@@ -801,6 +875,9 @@ mod tests {
         assert_eq!(missing.revision,"missing");assert!(!missing.invalid_utf8);
         let first=write_settings_checked(&dir,initial,&missing.revision).unwrap();
         assert_eq!(first,content_revision(initial));
+        let before=fs::metadata(dir.join("settings.json")).unwrap().modified().unwrap();
+        assert_eq!(write_settings_checked(&dir,initial,&first).unwrap(),first);
+        assert_eq!(fs::metadata(dir.join("settings.json")).unwrap().modified().unwrap(),before);
         assert!(write_settings_checked(&dir,next,&missing.revision).is_err());
         let next_rev=write_settings_checked(&dir,next,&first).unwrap();
         assert!(write_settings_checked(&dir,initial,&first).is_err());
@@ -828,5 +905,70 @@ mod tests {
         fs::write(dir.join("settings.json"),"{broken").unwrap();
         assert!(query(&dir,"list",100).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod cross_process_lease_tests{
+    use super::*;
+    use std::{process::{Child,Command},time::{Duration,Instant}};
+    #[test]
+    fn catalog_lease_fixture_child(){
+        let Some(root)=std::env::var_os("UPDAINIUM_TEST_LEASE_ROOT")else{return;};
+        let root=PathBuf::from(root);
+        let _lease=CatalogLease::acquire(&root).expect("fixture lease");
+        fs::write(root.join("ready"),b"ready").unwrap();
+        let deadline=Instant::now()+Duration::from_secs(15);
+        while Instant::now()<deadline&&!root.join("release").exists(){std::thread::sleep(Duration::from_millis(40));}
+    }
+    #[test]
+    fn live_process_contention_and_crash_release_keep_single_writer(){
+        struct Fixture{root:PathBuf,child:Child}
+        impl Drop for Fixture{
+            fn drop(&mut self){
+                let _=fs::write(self.root.join("release"),b"release");
+                if self.child.try_wait().ok().flatten().is_none(){let _=self.child.kill();}
+                let _=self.child.wait();let _=fs::remove_dir_all(&self.root);
+            }
+        }
+        for crash in [false,true]{
+            let root=std::env::temp_dir().join(format!("updainium-live-lease-{}-{}-{crash}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+            fs::create_dir(&root).unwrap();fs::write(root.join("user-data"),b"keep").unwrap();
+            let test_name=format!("{}::catalog_lease_fixture_child",module_path!().split_once("::").unwrap().1);
+            let child=Command::new(std::env::current_exe().unwrap()).args(["--exact",&test_name,"--nocapture"]).env("UPDAINIUM_TEST_LEASE_ROOT",&root).spawn().unwrap();
+            let mut fixture=Fixture{root,child};
+            let deadline=Instant::now()+Duration::from_secs(5);
+            while !fixture.root.join("ready").exists(){
+                assert!(Instant::now()<deadline&&fixture.child.try_wait().unwrap().is_none(),"child did not acquire the lease");
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            let started=Instant::now();
+            assert_eq!(CatalogLease::acquire_wait(&fixture.root,Duration::from_millis(150)).err().as_deref(),Some(CATALOG_BUSY));
+            assert!(started.elapsed()>=Duration::from_millis(150));
+            if crash{fixture.child.kill().unwrap();}else{fs::write(fixture.root.join("release"),b"release").unwrap();}
+            let status=fixture.child.wait().unwrap();
+            if !crash{assert!(status.success());}
+            let owner=CatalogLease::acquire_wait(&fixture.root,Duration::from_secs(2)).unwrap();
+            assert_eq!(CatalogLease::acquire(&fixture.root).err().as_deref(),Some(CATALOG_BUSY));
+            drop(owner);
+            assert!(fixture.root.join(".catalog-writer.lock").is_file());
+            assert_eq!(fs::read(fixture.root.join("user-data")).unwrap(),b"keep");
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn linked_or_shared_lease_is_not_an_authority(){
+        use std::os::unix::fs::PermissionsExt;
+        let root=std::env::temp_dir().join(format!("updainium-unsafe-lease-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let lease=CatalogLease::acquire(&root).unwrap();drop(lease);
+        let path=root.join(".catalog-writer.lock");
+        fs::hard_link(&path,root.join("alias")).unwrap();
+        assert_ne!(CatalogLease::acquire(&root).err().as_deref(),Some(CATALOG_BUSY));
+        assert!(CatalogLease::acquire(&root).is_err());
+        fs::remove_file(root.join("alias")).unwrap();
+        fs::set_permissions(&path,fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(CatalogLease::acquire(&root).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 }

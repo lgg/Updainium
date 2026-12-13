@@ -12,7 +12,8 @@
   type GithubResult=ReturnType<typeof parseRepositorySearch>;
   type Result={kind:"github";data:GithubResult}|{kind:"native";rows:NativePackage[];partial:boolean};
   let mode=$state<RepositorySearchMode>("auto");
-  let token=$state(false),ready=$state(false),opened=$state(false),busy=$state(false);
+  let token=$state(false),ready=$state(false),opened=$state(false),busy=$state(false),discovering=$state(false);
+  let discovery:Promise<[PromiseSettledResult<boolean>,PromiseSettledResult<Manager[]>]>|undefined;
   let managers=$state<Manager[]>([]),chosen=$state<string[]>([]);
   let query=$state(""),activeQuery=$state(""),page=$state(1),error=$state("");
   let results=$state<SearchOutcome<Result>[]>([]);
@@ -44,14 +45,17 @@
     return()=>{disposed=true;discoveryGeneration++;cancel();cache.clear();};
   });
   async function open(){
-    opened=true;ready=false;error="";token=false;managers=[];
+    if(disposed||discovering||busy)return;
+    opened=true;ready=false;discovering=true;error="";token=false;managers=[];
     mode=searchMode(getSetting("plugins.repositorySearch.mode"));
     const request=++discoveryGeneration;
-    const [auth,native]=await Promise.allSettled([invoke<boolean>("github_api_token_status"),invoke<Manager[]>("discover_package_managers")]);
+    if(!discovery){const pending=Promise.allSettled([invoke<boolean>("github_api_token_status"),invoke<Manager[]>("discover_package_managers")] as const);discovery=pending;void pending.then(()=>{if(discovery===pending)discovery=undefined;});}
+    const [auth,native]=await discovery;
     if(disposed||!opened||request!==discoveryGeneration)return;
-    if(auth.status==="fulfilled")token=auth.value;else error=t("repositorySearch.tokenStatusError");
-    if(native.status==="fulfilled")managers=native.value;else error=String(native.reason);
-    ready=true;
+    const failures:string[]=[];
+    if(auth.status==="fulfilled")token=auth.value;else failures.push("GitHub: "+t("repositorySearch.tokenStatusError"));
+    if(native.status==="fulfilled")managers=native.value;else failures.push(t("nativeManagers.title")+": "+String(native.reason));
+    error=failures.join("\n");discovering=false;ready=true;
     chosen=chosen.filter(id=>available.includes(id));
   }
   async function changeMode(value:string){
@@ -127,7 +131,7 @@
     busy=true;tracking=true;error="";
     try{await onTrack([identity],identity.manager==="dnf"&&rpmRepositoryValid(row.repository)?{rpmRepository:row.repository}:undefined);}catch(cause){error=String(cause);}finally{tracking=false;busy=false;}
   }
-  function close(){if(tracking)return;discoveryGeneration++;cancel();cache.clear();opened=false;ready=false;results=[];nativePages={};activeQuery="";error="";}
+  function close(){if(tracking)return;discoveryGeneration++;discovering=false;cancel();cache.clear();opened=false;ready=false;results=[];nativePages={};activeQuery="";error="";}
 </script>
 <section class="repository-search">
   <button type="button" class="link" disabled={tracking} aria-expanded={opened} onclick={()=>opened?close():void open()}>{t("unifiedSearch.title")}</button>
@@ -135,6 +139,7 @@
     <label>{t("repositorySearch.mode")}<select value={mode} disabled={!ready||busy} onchange={event=>changeMode(event.currentTarget.value)}>
       <option value="auto">{t("repositorySearch.tokenOnly")}</option><option value="anonymous">{t("repositorySearch.allowAnonymous")}</option><option value="disabled">{t("repositorySearch.disabled")}</option>
     </select></label>
+    {#if discovering}<p role="status">{t("repositorySearch.discovering")}</p><button type="button" onclick={close}>{t("actions.cancel")}</button>{:else if ready&&error}<button type="button" disabled={busy} onclick={open}>{t("settingsPage.refresh")}</button>{/if}
     {#if ready}
       <p>{t("unifiedSearch.chooseSources")}</p>
       {#each available as source}<label class="choice"><input type="checkbox" value={source} bind:group={chosen} disabled={busy}/>{source==="github"?"GitHub":source}</label>{/each}

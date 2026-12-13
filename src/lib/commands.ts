@@ -1,4 +1,5 @@
 import {notifyObserver} from "./progressObservers.ts";
+import {guiShutdown} from "./guiShutdown.ts";
 
 export type Command = {
   id: string;
@@ -54,5 +55,5 @@ export async function executeCommand(id:string,reviewed?:Command):Promise<void>{
   if(!command)throw Error("Unknown command: "+id);
   if(reviewed!==undefined&&reviewed!==command)throw Error("Command changed; open the command palette again.");
   if(!available(command)||current()!==command)throw Error("Command is no longer available: "+id);
-  await command.run();
+  await guiShutdown.track(()=>command.run());
 }

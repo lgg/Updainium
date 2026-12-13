@@ -1,10 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
+import {guiShutdown} from "./guiShutdown.ts";
 import { parseBackup } from "./backup.ts";
 import { ManualSyncGate } from "./manualSyncGate.ts";
 import { portableBackupContent } from "./portableBackup.svelte";
 import { getSettings,loadSettings,setSetting,updateSettings,isSettingsFileValid } from "./settings.svelte";
 import { backupHash,normalizeSyncConfig,syncCycle,syncDue,syncIdentity,syncTargetsMain,type SyncConfig,type SyncInterval,type SyncSnapshot } from "./gistSync.ts";
 import {gistWritePaused,prepareGistWrite} from "./gistSyncJournal.ts";
+import {confirmManualGistWrite} from "./manualGistConfirmation.ts";
 
 const key="plugins.gistSync";
 let busy=$state(false);
@@ -12,7 +14,7 @@ let generation=0;
 let running:Promise<void>|undefined;
 const manual=new ManualSyncGate();
 export function getSyncConfig(){return normalizeSyncConfig(getSettings().plugins.gistSync);}
-export function syncBusy(){return busy;}
+export function syncBusy(){return busy||manual.busy;}
 function current(identity:string,attempt:number):SyncConfig|null{
   const config=getSyncConfig();
   return attempt===generation&&config&&syncTargetsMain(config,getSettings().mainBackups)&&syncIdentity(config)===identity?config:null;
@@ -31,7 +33,7 @@ export async function stopSync(){
   if(active){try{await invoke("github_cancel_sync");}finally{await active;}}
 }
 export async function withManualSync<T>(action:()=>Promise<T>):Promise<T>{
-  return manual.run(stopSync,action);
+  return guiShutdown.track(()=>manual.run(stopSync,action));
 }
 export async function disableSync(){
   await withManualSync(async()=>{if(getSyncConfig()&&isSettingsFileValid())await setSetting(key,null);});
@@ -51,7 +53,7 @@ export async function configureSync(login:string,gistId:string,interval:SyncInte
 }
 export async function runSync(force=false):Promise<void>{
   if(running)return running;
-  if(manual.busy)return;
+  if(manual.busy||guiShutdown.pending())return;
   const config=getSyncConfig();
   if(!config||!syncTargetsMain(config,getSettings().mainBackups)||(!force&&!syncDue(config,Date.now())))return;
   const identity=syncIdentity(config),attempt=++generation;
@@ -79,9 +81,9 @@ export async function runSync(force=false):Promise<void>{
         });
         if(!current(identity,attempt)||!isSettingsFileValid())throw Error("Gist write review was superseded.");
       },
-      upload:async(content,expectedRevision)=>{await invoke("github_sync_upload",{id:config.gistId,accountLogin:config.login,content,expectedRevision,allowPrivateSources:config.allowPrivateSources===true});},
+      upload:async(content,expectedRevision)=>{const written=await invoke<{revision:string}>("github_sync_upload",{id:config.gistId,accountLogin:config.login,content,expectedRevision,allowPrivateSources:config.allowPrivateSources===true});return written.revision;},
       hash:backupHash,
-      privateSources:content=>parseBackup(content).sources.some(source=>source.privateProvider),
+      privateSources:content=>parseBackup(content).sources.some(source=>source.privateProvider||source.privateCatalogOrigin),
     },!force);
     if(changes)await patch(identity,attempt,changes);
   };
@@ -89,17 +91,21 @@ export async function runSync(force=false):Promise<void>{
   try{await running;}finally{running=undefined;busy=false;}
 }
 
-export async function acknowledgeManualUploadLocked(login:string,gistId:string,content:string){
+export async function acknowledgeManualUploadLocked(login:string,gistId:string,content:string,writtenRevision?:string|null){
   const config=getSyncConfig();
   if(!config||config.login!==login.toLowerCase()||config.gistId!==gistId.toLowerCase())return;
   if(!syncTargetsMain(config,getSettings().mainBackups))return;
   const identity=syncIdentity(config),attempt=++generation;
   try{
-    const remote=await invoke<SyncSnapshot>("github_sync_snapshot",{id:gistId,accountLogin:login});
-    if(!/^[a-f0-9]{40}$/i.test(remote.revision))throw Error("Invalid Gist revision.");
-    const [localHash,remoteHash]=await Promise.all([backupHash(content),backupHash(remote.content)]);
-    if(localHash===remoteHash)await patch(identity,attempt,{baselineHash:localHash,baselineRevision:remote.revision,pendingWrite:undefined,lastChecked:Date.now(),lastSync:Date.now(),status:"synced",failures:0,error:undefined});
-    else await patch(identity,attempt,{status:"conflict",pendingWrite:undefined,lastChecked:Date.now()});
+    const changes=await confirmManualGistWrite(config,content,writtenRevision,{
+      active:()=>!!current(identity,attempt)&&isSettingsFileValid(),
+      now:Date.now,
+      snapshot:()=>invoke<SyncSnapshot>("github_sync_snapshot",{id:gistId,accountLogin:login}),
+      local:()=>portableBackupContent(),
+      hash:backupHash,
+      privateSources:body=>parseBackup(body).sources.some(source=>source.privateProvider||source.privateCatalogOrigin),
+    });
+    if(changes)await patch(identity,attempt,changes);
   }catch(error){
     await patch(identity,attempt,{status:"review",pendingWrite:undefined,lastChecked:Date.now(),error:"Manual backup was saved but its revision could not be confirmed."});
     throw error;

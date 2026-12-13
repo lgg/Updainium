@@ -11,6 +11,7 @@ mod journal;
 pub mod extension;
 pub(crate) use journal::PendingReview;
 pub(crate) fn require_native_idle(directory:&Path)->Result<(),String>{journal::require_idle(directory)}
+pub(crate) fn native_action_active()->bool{actions::ACTION.try_lock().is_err()}
 pub(crate) fn guard_native_catalog_write(directory:&Path,next:&serde_json::Value)->Result<(),String>{journal::guard_catalog_write(directory,next)}
 pub use actions::{NativeActionRequest,NativeActionResult};
 pub use query::{query, ManagerQuery, QueryResult};
@@ -19,6 +20,10 @@ static NEXT_QUERY:AtomicU64=AtomicU64::new(1);
 struct ActiveQuery {manager:String,flag:Arc<AtomicBool>}
 static QUERIES:OnceLock<Mutex<HashMap<String,ActiveQuery>>>=OnceLock::new();
 fn queries()->&'static Mutex<HashMap<String,ActiveQuery>>{QUERIES.get_or_init(||Mutex::new(HashMap::new()))}
+fn early_cancellations()->&'static Mutex<crate::request_registry::EarlyCancellation>{
+    static EARLY:OnceLock<Mutex<crate::request_registry::EarlyCancellation>>=OnceLock::new();
+    EARLY.get_or_init(Default::default)
+}
 struct QueryLease{id:String,flag:Arc<AtomicBool>}
 impl Drop for QueryLease{
     fn drop(&mut self){
@@ -37,9 +42,12 @@ fn insert_active_query(active:&mut HashMap<String,ActiveQuery>,id:&str,manager:&
     Ok(flag)
 }
 fn register_query(manager:&str,request_id:Option<String>)->Result<QueryLease,String>{
+    let external=request_id.is_some();
     let id=request_id.unwrap_or_else(||format!("internal-{}",NEXT_QUERY.fetch_add(1,Ordering::Relaxed)));
+    if external&&id.starts_with("internal-"){return Err("Reserved package query identifier.".into());}
     let flag={
         let mut active=queries().lock().map_err(|_|"Package query registry is unavailable.")?;
+        if external{early_cancellations().lock().map_err(|_|"Cancellation registry unavailable.")?.check(&id)?;}
         insert_active_query(&mut active,&id,manager)?
     };
     Ok(QueryLease{id,flag})
@@ -172,11 +180,16 @@ pub(crate) fn duplicate_identity(left:&serde_json::Value,right:&serde_json::Valu
     actions::same_identity(&a,&b)
 }
 #[derive(Default)]
+pub(crate) struct NativePackageObservation{
+    pub(crate) version:Option<String>,
+    pub(crate) revision:Option<String>,
+}
+#[derive(Default)]
 pub(crate) struct NativeCheckBatch {
     inventories: HashMap<(String,bool),Result<QueryResult,String>>,
 }
 impl NativeCheckBatch {
-    fn observe(&mut self,identity:&actions::Identity,updates:bool,deadline:std::time::Instant,repository:Option<&str>)->Result<Option<String>,String>{
+    fn observe(&mut self,identity:&actions::Identity,updates:bool,deadline:std::time::Instant,repository:Option<&str>)->Result<NativePackageObservation,String>{
         if std::time::Instant::now()>=deadline{return Err("Check deadline exceeded.".into());}
         let contract=adapters::contracts().get(&identity.manager).ok_or("Unknown manager.")?;
         if !contract.queries.iter().any(|q|q==if updates{"updates"}else{"installed"}){return Err("Manager query unsupported.".into());}
@@ -184,22 +197,22 @@ impl NativeCheckBatch {
         let result=self.inventories.entry(key).or_insert_with(||query::query_until(&identity.manager,if updates{ManagerQuery::Updates}else{ManagerQuery::Installed},None,deadline));
         match result {
             Ok(inventory)=>{
-                if let Some(repo)=repository{return actions::observed(&query::rpm_repository_observation(inventory,&identity.id,repo,updates)?,identity);}
+                if let Some(repo)=repository{return Ok(NativePackageObservation{version:actions::observed(&query::rpm_repository_observation(inventory,&identity.id,repo,updates)?,identity)?,revision:None});}
                 if contract.exact_query&&actions::needs_exact_observation(inventory,identity)?{
                     if std::time::Instant::now()>=deadline{return Err("Check deadline exceeded.".into());}
                     let exact=query::query_until(&identity.manager,ManagerQuery::Exact{id:identity.id.clone(),scope:identity.scope.clone(),updates},None,deadline)?;
-                    actions::observed_after_exact(inventory,&exact,identity)
-                }else{actions::observed(inventory,identity)}
+                    Ok(NativePackageObservation{version:actions::observed_after_exact(inventory,&exact,identity)?,revision:actions::observed_revision(&exact,identity)?})
+                }else{Ok(NativePackageObservation{version:actions::observed(inventory,identity)?,revision:actions::observed_revision(inventory,identity)?})}
             },
             Err(error)=>Err(error.clone()),
         }
     }
-    pub(crate) fn check(&mut self,directory:&Path,value:&serde_json::Value,deadline:std::time::Instant,repository:Option<&str>)->Result<(Option<String>,Option<String>),String>{
+    pub(crate) fn check(&mut self,directory:&Path,value:&serde_json::Value,deadline:std::time::Instant,repository:Option<&str>)->Result<(NativePackageObservation,NativePackageObservation),String>{
         let identity=serde_json::from_value::<actions::Identity>(value.clone()).map_err(|_|"Invalid package identity.")?;
         if !adapters::valid_identity(&identity){return Err("Invalid package identity.".into());}
         require_enabled(directory,&identity.manager)?;
         let installed=self.observe(&identity,false,deadline,repository)?;
-        let available=if installed.is_some(){self.observe(&identity,true,deadline,repository)?}else{None};
+        let available=if installed.version.is_some(){self.observe(&identity,true,deadline,repository)?}else{NativePackageObservation::default()};
         require_enabled(directory,&identity.manager)?;
         if std::time::Instant::now()>=deadline{return Err("Check deadline exceeded.".into());}
         Ok((installed,available))
@@ -252,6 +265,7 @@ pub async fn review_aur_package(app:tauri::AppHandle,id:String,request_id:Option
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
     let lease=register_query("aur",request_id)?;
     let flag=lease.flag.clone();
+    let _cancel_on_drop=crate::request_registry::CancelOnDrop(flag.clone());
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         require_enabled(&directory,"aur")?;
@@ -289,30 +303,41 @@ pub async fn query_package_manager(app:tauri::AppHandle,manager: String, request
     // even if the awaiting IPC request is dropped or the worker unwinds.
     let lease=register_query(&manager,request_id)?;
     let flag=lease.flag.clone();
+    let _cancel_on_drop=crate::request_registry::CancelOnDrop(flag.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let _lease=lease;
         require_enabled(&directory,&manager)?;
         let result=query::query_with_cancel(&manager,request,Some(&flag))?;
         require_enabled(&directory,&manager)?;
+        if flag.load(Ordering::Acquire){return Err("Package query cancelled.".into());}
         Ok(result)
     }).await.map_err(|_|"Package manager query failed.".to_owned())?
 }
 #[tauri::command]
 pub async fn execute_package_action(app:tauri::AppHandle,request:NativeActionRequest,attempt_id:String)->Result<NativeActionResult,String>{
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
-    tauri::async_runtime::spawn_blocking(move||{
+    let worker=tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
         let state=app.state::<crate::DownloadsState>();
-        let _transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
-        actions::execute(&directory,request,&attempt_id)
-    }).await.map_err(|_|"Native package operation worker failed.".to_owned())?
+        let transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
+        actions::execute(&directory,request,&attempt_id,move||drop(transfer))
+    });
+    // Dropping the join handle does not stop the blocking worker or release its
+    // mutation lock; it continues observing the original native process.
+    match tokio::time::timeout(std::time::Duration::from_secs(120),worker).await{
+        Ok(result)=>result.map_err(|_|"Native package operation worker failed.".to_owned())?,
+        Err(_)=>Err("Native operation is still being supervised. Do not retry until the original manager and any installer have stopped; refresh recovery status.".into())
+    }
 }
 #[tauri::command]
-pub fn pending_package_action(app:tauri::AppHandle)->Result<Option<PendingReview>,String>{
+pub async fn pending_package_action(app:tauri::AppHandle)->Result<Option<PendingReview>,String>{
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
-    journal::read(&directory)
+    tauri::async_runtime::spawn_blocking(move||journal::read(&directory)).await.map_err(|_|"Native journal worker failed.".to_owned())?
 }
 #[tauri::command]
-pub fn acknowledge_package_action(app:tauri::AppHandle,token:String)->Result<(),String>{
+pub async fn acknowledge_package_action(app:tauri::AppHandle,token:String)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
     let state=app.state::<crate::DownloadsState>();
     let _transfer=state.transfer.try_lock().map_err(|_|"An installer is still active.")?;
     let _guard=actions::ACTION.try_lock().map_err(|_|"A native package operation is still active.")?;
@@ -321,11 +346,27 @@ pub fn acknowledge_package_action(app:tauri::AppHandle,token:String)->Result<(),
     // Explicit acknowledgment is not installation success. The next action
     // must independently refresh inventory and obtain a new review.
     journal::clear(&directory,&token)
+    }).await.map_err(|_|"Native journal acknowledgement worker failed.".to_owned())?
+}
+#[tauri::command]
+pub async fn finish_verified_package_action(app:tauri::AppHandle,token:String)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
+        // Completion changes history/journal only; it does not consume cache
+        // or installer resources and must not wait on independent transfers.
+        let _guard=actions::ACTION.try_lock().map_err(|_|"A native package operation is still active.")?;
+        let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
+        let _settings=crate::SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
+        journal::clear_verified(&directory,&token)
+    }).await.map_err(|_|"Native completion worker failed.".to_owned())?
 }
 #[tauri::command]
 pub fn cancel_package_query(request_id:String)->Result<bool,String>{
+    if request_id.starts_with("internal-"){return Err("Reserved package query identifier.".into());}
     let active=queries().lock().map_err(|_|"Package query registry is unavailable.")?;
-    if let Some(query)=active.get(&request_id){query.flag.store(true,Ordering::Release);Ok(true)}else{Ok(false)}
+    early_cancellations().lock().map_err(|_|"Cancellation registry unavailable.")?.remember(&request_id)?;
+    if let Some(query)=active.get(&request_id){query.flag.store(true,Ordering::Release);}
+    Ok(true)
 }
 
 #[cfg(test)]

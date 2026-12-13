@@ -1,4 +1,4 @@
-import {test} from "node:test";import assert from "node:assert/strict";import {historyEntry,normalizeHistory,reconcileHistory,pendingInstaller,directInstallationBinding} from "./operationHistory.ts";import type {TrackedSource} from "./catalog.ts";
+import {test} from "node:test";import assert from "node:assert/strict";import {historyEntry,normalizeHistory,reconcileHistory,pendingInstaller,directInstallationBinding,appendHistory} from "./operationHistory.ts";import type {TrackedSource} from "./catalog.ts";
 test("operation history stores categorical errors and verifies only changed exact target",()=>{const source={id:"app",repo:"github.com/owner/app"} as TrackedSource;const opened=historyEntry(source,"update","installer-opened","1.0","2.0");assert.equal(reconcileHistory([opened],"app","1.0",opened.sourceRef).length,1);const verified=reconcileHistory([opened],"app","2.0",opened.sourceRef);assert.equal(verified.at(-1)?.outcome,"verified");assert.equal(reconcileHistory(verified,"app","2.0",opened.sourceRef).length,2);const error=historyEntry(source,"install","failed",undefined,"2.0","https://example.com?token=secret network failure");assert.equal(error.errorCode,"network");assert.ok(!JSON.stringify(error).includes("secret"));assert.equal(normalizeHistory(Array(300).fill(error)).length,200);});
 
 test("a later uninstall or rollback prevents stale installer reconciliation",()=>{const source={id:"app",repo:"github.com/owner/app"} as TrackedSource;const opened=historyEntry(source,"update","installer-opened","1.0","2.0");for(const operation of ["uninstall","rollback"] as const){const later=historyEntry(source,operation,"completed","2.0","1.0");const entries=[opened,later];assert.equal(reconcileHistory(entries,"app","2.0",opened.sourceRef),entries);}});
@@ -59,4 +59,24 @@ test("direct installer verification requires the originally reviewed native iden
  assert.equal(pendingInstaller(legacy,source)?.outcome,"installer-opened");
  assert.equal(pendingInstaller(history,{...source,repo:"another/repo"}),undefined);
  assert.equal(pendingInstaller([...history,{...entry,id:"next",outcome:"verified"}],source),undefined);
+});
+
+test("unrelated predownloads cannot evict unresolved direct installer or native intent",()=>{
+ const source={id:"app",repo:"a/b",appIdentifier:"Vendor.App"} as TrackedSource;
+ const pending=historyEntry(source,"update","installer-opened","1","2");
+ const native=historyEntry({...source,id:"native"},"update","reconciliation-required","1","2");
+ let entries=[pending,native];
+ for(let i=0;i<250;i++)entries=appendHistory(entries,historyEntry({...source,id:"other"},"predownload","downloaded"));
+ const restored=normalizeHistory(JSON.parse(JSON.stringify(entries)));
+ assert.equal(restored.length,200);
+ assert.equal(pendingInstaller(restored,source)?.id,pending.id);
+ assert.ok(restored.some(entry=>entry.id===native.id));
+ assert.equal(reconcileHistory(restored,source.id,"2",pending.sourceRef,false,"Vendor.App").at(-1)?.outcome,"verified");
+});
+test("history capacity refuses a new operation instead of discarding protected intent",()=>{
+ const source={id:"app",repo:"a/b"} as TrackedSource;
+ const entries=Array.from({length:200},(_,i)=>historyEntry({...source,id:"app-"+i},"install","reconciliation-required",undefined,"1"));
+ assert.throws(()=>appendHistory(entries,historyEntry(source,"install","reconciliation-required",undefined,"1")));
+ assert.throws(()=>appendHistory(entries,historyEntry(source,"predownload","downloaded")));
+ assert.equal(entries.length,200);
 });

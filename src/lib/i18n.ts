@@ -1,4 +1,5 @@
 import { writable } from "svelte/store";
+import {createSubscriber} from "svelte/reactivity";
 
 export type Locale = string;
 
@@ -104,6 +105,11 @@ function getInitialLocale(): Locale {
 }
 
 export const locale = writable<Locale>(getInitialLocale());
+let activeLocale=getInitialLocale();
+const trackLocale=createSubscriber(update=>{
+  let previous=activeLocale;
+  return locale.subscribe(value=>{if(value!==previous){previous=value;update();}});
+});
 
 export async function initI18n(): Promise<void> {
   return;
@@ -143,12 +149,13 @@ export function t(key: string, params?: Record<string, unknown> | Locale): strin
 }
 
 export function getLocale(): Locale {
-  let value: Locale = localeCodes[0] ?? "en";
-  locale.subscribe((v) => (value = v))();
-  return value;
+  trackLocale();
+  return activeLocale;
 }
 
 locale.subscribe((value) => {
+  activeLocale=value;
+  if(typeof document!=="undefined")document.documentElement.lang=value.replace(/_/g,"-");
   if (typeof localStorage !== "undefined") {
     localStorage.setItem(STORAGE_KEY, value);
   }

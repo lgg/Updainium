@@ -1,6 +1,7 @@
 <script lang="ts">
   import {sameOrNestedPortablePath} from "#lib/portablePaths";
   import { onMount, tick } from "svelte";
+  import {guiShutdown} from "#lib/guiShutdown";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
   import ExternalAdapterSettings from "#lib/ExternalAdapterSettings.svelte";
   import AutomationPolicyEditor from "#lib/AutomationPolicyEditor.svelte";
@@ -10,14 +11,17 @@
   import { syncIntervals, syncAfterRestore, syncForSelection, type SyncInterval } from "#lib/gistSync";
   import { beforeNavigate, goto } from "$app/navigation";
   import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
+  import {isPermissionGranted,requestPermission} from "@tauri-apps/plugin-notification";
   import { invoke } from "@tauri-apps/api/core";
   import { open as openFolderDialog, confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { parseBackup, parseGistId, restoreSources, restoreLibraryPreferences, type Backup } from "#lib/backup";
+  import { parseBackup, parseGistId, restoreSources, restoreLibraryPreferences, sourceKey, type Backup } from "#lib/backup";
+  import {backupReplacementRemovals,backupReviewMatches,captureBackupRestoreChoices,type BackupRestoreChoices} from "#lib/backupRestoreReview";
   import { portableBackupContent } from "#lib/portableBackup.svelte";
   import { loadActiveTheme,loadCustomStyles } from "#lib/themes";
   import ThemeManager from "#lib/ThemeManager.svelte";
   import { initKeymap } from "#lib/keymap";
+  import KeymapReview from "#lib/KeymapReview.svelte";
   import { registerCommand } from "#lib/commands";
   import { cacheGists, clearCachedGists, readCachedGists, chooseMainBackup, type Gist, type GistRevision } from "#lib/gists";
   import { getSetting, getSettings, loadSettings, setSetting, updateSettings, isSettingsFileValid, isSettingsRestartRequired, isSettingsRecoveryAllowed, restoreInvalidSettings, type Settings } from "#lib/settings.svelte";
@@ -73,6 +77,11 @@ import { locale, locales, t } from "#lib/i18n";
   let startOnLoginChanging = $state(false);
   let updateCheckInterval = $state<UpdateCheckInterval>("disabled");
   let notifyUpdates = $state(false);
+  let notifyPermission=$state<"unknown"|"granted"|"not-granted"|"unavailable">("unknown");
+  let notifyPermissionBusy=$state(false);
+  async function refreshNotifyPermission(){try{notifyPermission=await isPermissionGranted()?"granted":"not-granted";}catch{notifyPermission="unavailable";}}
+  async function enableNotifyPermission(){if(notifyPermissionBusy)return;notifyPermissionBusy=true;try{notifyPermission=await isPermissionGranted()||await requestPermission()==="granted"?"granted":"not-granted";}catch{notifyPermission="unavailable";}finally{notifyPermissionBusy=false;}}
+  onMount(()=>{void refreshNotifyPermission();const refresh=()=>{if(!document.hidden&&!notifyPermissionBusy)void refreshNotifyPermission();};window.addEventListener("focus",refresh);document.addEventListener("visibilitychange",refresh);return()=>{window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh);};});
   let automaticUpdatesEnabled=$state(false);
   async function saveGlobalAutomationPolicy(patch:AutomationOverride){
     if(!ready||busy)throw Error(t("operations.notCompleted"));
@@ -109,8 +118,10 @@ import { locale, locales, t } from "#lib/i18n";
   let installerCacheCount = $state(0);
 
   function clearTranslationCache(): void {
-    const removed = clearReleaseNotesTranslationCache();
-    translationCacheStatus = removed === 1 ? t("settingsPage.translationCacheCleared") : t("settingsPage.translationCacheClearedPlural", { count: removed });
+    try{
+      const removed = clearReleaseNotesTranslationCache();
+      translationCacheStatus = removed === 1 ? t("settingsPage.translationCacheCleared") : t("settingsPage.translationCacheClearedPlural", { count: removed });
+    }catch(error){translationCacheStatus="";showSnackbar(messageOf(error),6000,"error");}
   }
 
   function formatBytes(value: number): string {
@@ -134,6 +145,8 @@ import { locale, locales, t } from "#lib/i18n";
 
   let releaseNotesTranslationConfirmOpen = $state(false);
   let releaseNotesTranslationPending = $state(false);
+  let translationAbort=$state.raw<AbortController|null>(null);
+  let translationCommitting=$state(false);
   let releaseNotesTranslationDownloadProgress = $state<string | null>(null);
   let releaseNotesTranslationDownloadPct = $state(0);
   let releaseNotesTranslationDialog = $state<HTMLDialogElement>();
@@ -175,6 +188,12 @@ import { locale, locales, t } from "#lib/i18n";
     else if (!githubBusy && githubDialog.open) githubDialog.close();
   });
   let pendingBackup = $state<Backup | null>(null);
+  let reviewedSettings = $state.raw<Settings | null>(null);
+  const backupReviewStale = $derived(!!pendingBackup && reviewedSettings !== getSettings());
+  const removedByBackup = $derived.by(() => {
+    if (!pendingBackup || !reviewedSettings || importMode !== "replace") return [];
+    return backupReplacementRemovals(reviewedSettings.sources,pendingBackup.sources,sourceKey);
+  });
   let importMode = $state<"merge" | "replace">("merge");
   let applyPreferences = $state(true);
   let applySchedule=$state(false);
@@ -182,6 +201,9 @@ import { locale, locales, t } from "#lib/i18n";
   let accessToken = $state("");
   let apiToken = $state("");
   let apiTokenSaved = $state(false);
+  let apiTokenKnown = $state(false);
+  let apiTokenStatusLoading = $state(false);
+  let apiTokenViewDisposed=false;
   let apiTokenBusy = $state(false);
   let gists = $state<Gist[]>([]);
   let backupsLoaded = $state(false);
@@ -197,7 +219,7 @@ import { locale, locales, t } from "#lib/i18n";
   let syncInterval=$state<SyncInterval>("daily");
   let syncPrivateConsent=$state(false);
   let uploadPrivateConsent=$state(false);
-  const hasPrivateSources=$derived(getSettings().sources.some(source=>!!source.privateProvider));
+  const hasPrivateSources=$derived(getSettings().sources.some(source=>!!source.privateProvider||source.privateCatalogOrigin===true));
   let atomicGit=$state(false);
   const syncConfig=$derived(getSyncConfig());
   const matchingSync=$derived(syncConfig?.login===login.toLowerCase()&&syncConfig?.gistId===selectedGist.toLowerCase());
@@ -210,8 +232,9 @@ import { locale, locales, t } from "#lib/i18n";
     if(matchingSync&&syncConfig)await configureSync(login,selectedGist,syncConfig.interval,value);
   }
 
+  onMount(()=>guiShutdown.register({check:()=>pendingBackup?"draft":busy||githubBusy||apiTokenBusy||portableRootBusy||osSchedulerBusy||notifyPermissionBusy||releaseNotesTranslationPending?"busy":undefined}));
   beforeNavigate((navigation) => {
-    if (busy) navigation.cancel();
+    if (busy||releaseNotesTranslationPending) {navigation.cancel();if(!navigation.willUnload)showSnackbar(t("operations.finishBeforeNavigation"),4000);}
   });
 
   onMount(() => {
@@ -266,21 +289,10 @@ import { locale, locales, t } from "#lib/i18n";
     }).catch((cause) => {
       if (!disposed) showSnackbar(messageOf(cause), 6000, "error");
     });
-    void invoke<boolean>("github_api_token_status").then((saved) => {
-      if (disposed) return;
-      apiTokenSaved = saved;
-      if (saved) {
-        void invoke<boolean>("github_api_token_validate")
-          .then((valid) => {
-            if (!disposed && !valid) {
-              showSnackbar(t("settingsPage.tokenValidationFailed"), 10000, "error");
-            }
-          })
-          .catch(() => { /* Token validation is informational only. */ });
-      }
-    }).catch(() => { /* Token status is informational only. */ });
+    void readApiTokenStatus();
     return () => {
       disposed = true;
+      apiTokenViewDisposed=true;
     };
   });
 
@@ -297,8 +309,8 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function setUpdateCheckInterval(interval: UpdateCheckInterval): Promise<void> {
-    updateCheckInterval = interval;
-    await setSetting("plugins.updateChecks.interval", interval);
+    try{await setSetting("plugins.updateChecks.interval", interval);}
+    finally{updateCheckInterval=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));}
   }
 
   async function runGithub(action: () => Promise<void>): Promise<void> {
@@ -355,6 +367,7 @@ import { locale, locales, t } from "#lib/i18n";
   function previewImport(content: string, preferences = true): void {
     if(isSettingsRestartRequired())throw Error(t("settings.restartRequired"));
     pendingBackup = parseBackup(content);
+    reviewedSettings = getSettings();
     importMode = isSettingsFileValid() ? "merge" : "replace";
     applyPreferences = preferences;
     applyAppearance = false;
@@ -367,40 +380,54 @@ import { locale, locales, t } from "#lib/i18n";
     if (content !== null) previewImport(content);
   }
 
-  async function applyImport(): Promise<void> {await withManualSync(()=>applyImportLocked());}
-  async function applyImportLocked(): Promise<void> {
-    if (!pendingBackup) return;
+  async function applyImport(): Promise<void> {
     const backup = pendingBackup;
+    const reviewed = reviewedSettings;
+    const choices=captureBackupRestoreChoices(importMode,applyPreferences,applySchedule,applyAppearance);
+    if (!backup || !reviewed) return;
+    await withManualSync(()=>applyImportLocked(backup,reviewed,choices));
+  }
+  async function applyImportLocked(backup: Backup, reviewed: Settings, choices: BackupRestoreChoices): Promise<void> {
+    const {mode,preferences,schedule,appearance:restoreAppearance}=choices;
+    const requireReview = () => {if (!backupReviewMatches(backup,reviewed,pendingBackup,reviewedSettings,getSettings())) throw Error(t("settingsPage.backupReviewChanged"));};
+    requireReview();
     const recovering = !isSettingsFileValid();
     if(recovering&&!isSettingsRecoveryAllowed())throw Error(t("settings.restartRequired"));
-    if (recovering && importMode !== "replace") throw new Error(t("settings.recoveryRequiresReplace"));
+    if (recovering && mode !== "replace") throw new Error(t("settings.recoveryRequiresReplace"));
     const oldSettings = JSON.parse(JSON.stringify(getSettings())) as Settings;
     const apply = (current: Settings): Settings => {
-      const sources = restoreSources(backup, current.sources, importMode);
-      const plugins=restoreLibraryPreferences(backup,sources,current.plugins,importMode,applySchedule,applyPreferences);
+      requireReview();
+      const sources = restoreSources(backup, current.sources, mode);
+      const plugins=restoreLibraryPreferences(backup,sources,current.plugins,mode,schedule,preferences);
       return {
         ...current,
         sources,
-        portableRollbackRetention: applyPreferences ? backup.settings.portableRollbackRetention ?? current.portableRollbackRetention : current.portableRollbackRetention,
-        portableRollbackBudgetGiB:applyPreferences?backup.settings.portableRollbackBudgetGiB??current.portableRollbackBudgetGiB:current.portableRollbackBudgetGiB,
+        portableRollbackRetention: preferences ? backup.settings.portableRollbackRetention ?? current.portableRollbackRetention : current.portableRollbackRetention,
+        portableRollbackBudgetGiB:preferences?backup.settings.portableRollbackBudgetGiB??current.portableRollbackBudgetGiB:current.portableRollbackBudgetGiB,
         plugins: Object.hasOwn(plugins,"gistSync")?{...plugins,gistSync:syncAfterRestore(plugins.gistSync)}:plugins,
       };
     };
-    const appearance=applyAppearance?backup.settings.appearance:undefined;
-    if (recovering) {
-      const recovery = await restoreInvalidSettings(apply(oldSettings),appearance);
-      if (recovery) showSnackbar(t("settings.recoveredOriginal", { file: recovery }), 10000);
-    } else await updateSettings(apply,appearance,true);
+    const appearance=restoreAppearance?backup.settings.appearance:undefined;
+    let recovery:string|null=null;
+    if (recovering) recovery = await restoreInvalidSettings(apply(oldSettings),appearance,reviewed);
+    else await updateSettings(apply,appearance,true);
+    // The catalog has committed. Do not leave an already-applied destructive review actionable if appearance reload fails.
+    pendingBackup = null;
+    reviewedSettings = null;
+    let appearanceFailed=false;
     if(appearance){
-      if(appearance.locale && locales.some(item=>item.value===appearance.locale))locale.set(appearance.locale);
-      await Promise.all([loadActiveTheme(),loadCustomStyles(),initKeymap()]);
+      try{
+        if(appearance.locale && locales.some(item=>item.value===appearance.locale))locale.set(appearance.locale);
+        await Promise.all([loadActiveTheme(),loadCustomStyles(),initKeymap()]);
+      }catch(error){appearanceFailed=true;console.error("Restored appearance reload failed",error);}
     }
     const nextSources = getSettings().sources;
     portableRetention = getSettings().portableRollbackRetention ?? 1;
     portableBudget=getSettings().portableRollbackBudgetGiB??16;
     updateCheckInterval=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
-    pendingBackup = null;
-    showSnackbar(t("settingsPage.importComplete", { count: nextSources.length }));
+    const notice=recovery?t("settings.recoveredOriginal",{file:recovery}):t("settingsPage.importComplete",{count:nextSources.length});
+    if(appearanceFailed)showSnackbar(`${notice} ${t("settingsPage.backupAppearanceReloadFailed")}`,10000,"error");
+    else showSnackbar(notice,recovery?10000:undefined);
   }
 
   async function loadGists(): Promise<void> {
@@ -496,6 +523,21 @@ import { locale, locales, t } from "#lib/i18n";
     showSnackbar(t("settingsPage.disconnectedGithub"));
   }
 
+  async function readApiTokenStatus():Promise<void>{
+    if(apiTokenStatusLoading||apiTokenBusy)return;
+    apiTokenStatusLoading=true;
+    try{const saved=await invoke<boolean>("github_api_token_status");if(!apiTokenViewDisposed){apiTokenSaved=saved;apiTokenKnown=true;}}
+    catch{if(!apiTokenViewDisposed)apiTokenKnown=false;}
+    finally{if(!apiTokenViewDisposed)apiTokenStatusLoading=false;}
+  }
+  async function verifyApiToken():Promise<void>{
+    if(!apiTokenKnown||!apiTokenSaved)return;
+    await runApiToken(async()=>{
+      try{const valid=await invoke<boolean>("github_api_token_validate");
+        if(!apiTokenViewDisposed)showSnackbar(t(valid?"settingsPage.apiTokenCheckValid":"settingsPage.tokenValidationFailed"),valid?4000:10000,valid?"info":"error");}
+      catch{if(!apiTokenViewDisposed)showSnackbar(t("settingsPage.apiTokenCheckUnknown"),6000,"error");}
+    });
+  }
   async function runApiToken(action: () => Promise<void>): Promise<void> {
     if (busy) return;
     busy = true;
@@ -511,6 +553,7 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function saveApiToken(): Promise<void> {
+    if(!apiTokenKnown||apiTokenStatusLoading)return;
     await runApiToken(async () => {
       const token = apiToken.trim();
       await invoke("github_api_token_save", { accessToken: token });
@@ -521,6 +564,7 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function clearApiToken(): Promise<void> {
+    if(!apiTokenKnown||apiTokenStatusLoading)return;
     await runApiToken(async () => {
       await invoke("github_api_token_clear");
       apiTokenSaved = false;
@@ -543,9 +587,9 @@ import { locale, locales, t } from "#lib/i18n";
     if (attempt !== githubAttempt) return;
     const allowPrivateSources=uploadPrivateConsent;
     uploadPrivateConsent=false;
-    const gist = await invoke<Gist>("github_write_backup", { id, content, isPublic: gistVisibility === "public", expectedRevision: id ? expectedRevision : null,allowPrivateSources });
+    const gist = await invoke<Gist & {revision?:string|null}>("github_write_backup", { id, content, isPublic: gistVisibility === "public", expectedRevision: id ? expectedRevision : null,allowPrivateSources });
     if (attempt !== githubAttempt) return;
-    try{await acknowledgeManualUploadLocked(login,gist.id,content);}catch(error){showSnackbar(t("gistSync.baselineFailed",{error:messageOf(error)}),8000,"error");}
+    try{await acknowledgeManualUploadLocked(login,gist.id,content,gist.revision);}catch(error){showSnackbar(t("gistSync.baselineFailed",{error:messageOf(error)}),8000,"error");}
     if (attempt !== githubAttempt) return;
     confirmUpload = false;
     await selectMainBackupLocked(gist.id);
@@ -649,6 +693,8 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function confirmReleaseNotesTranslation(): Promise<void> {
+    if(releaseNotesTranslationPending)return;
+    const controller=new AbortController();translationAbort=controller;translationCommitting=false;
     releaseNotesTranslationPending = true;
     releaseNotesTranslationDownloadProgress = t("settingsPage.downloadingTranslationModel");
     releaseNotesTranslationDownloadPct = 0;
@@ -657,21 +703,28 @@ import { locale, locales, t } from "#lib/i18n";
         releaseNotesTranslationDownloadProgress = status;
         const match = status.match(/(\d+)%/);
         if (match) releaseNotesTranslationDownloadPct = Number(match[1]);
-      });
-      await setReleaseNotesTranslationEnabled(true);
+      },controller.signal);
+      if(controller.signal.aborted)return;
+      translationCommitting=true;
+      await setSetting("plugins.releaseNotes.enabled",true);
+      releaseNotesTranslationEnabled=getSetting("plugins.releaseNotes.enabled")===true;
+      if(!releaseNotesTranslationEnabled)throw Error(t("operations.notCompleted"));
       releaseNotesTranslationConfirmOpen = false;
       releaseNotesTranslationDownloadProgress = null;
       releaseNotesTranslationDownloadPct = 0;
       showSnackbar(t("settingsPage.localTranslationEnabled"), 4000, "info");
     } catch (cause) {
+      if(controller.signal.aborted){releaseNotesTranslationConfirmOpen=false;releaseNotesTranslationDownloadProgress=null;releaseNotesTranslationDownloadPct=0;return;}
       releaseNotesTranslationDownloadProgress = `${t("settingsPage.modelDownloadFailed", { error: cause instanceof Error ? cause.message : String(cause) })}`;
       showSnackbar(t("settingsPage.modelDownloadFailed", { error: cause instanceof Error ? cause.message : String(cause) }), 6000, "error");
     } finally {
-      releaseNotesTranslationPending = false;
+      translationAbort=null;translationCommitting=false;releaseNotesTranslationPending = false;
     }
   }
 
   function cancelReleaseNotesTranslation(): void {
+    if(translationCommitting)return;
+    if(releaseNotesTranslationPending){translationAbort?.abort();return;}
     releaseNotesTranslationConfirmOpen = false;
   }
 
@@ -718,11 +771,12 @@ import { locale, locales, t } from "#lib/i18n";
       </div>
 
       <nav class="settings-jump" aria-label={t("settingsPage.sections")} inert={!!pendingBackup}>
-        {#each [["language-heading","settingsPage.language"],["themes-heading","themes.managerTitle"],["startup-heading","settingsPage.appBehavior"],["update-checks-heading","settingsPage.updateChecks"],["release-notes-translation-heading","settingsPage.releaseNotesTranslation"],["portable-root-heading","portable.defaultRoot"],["installer-cache-heading","settingsPage.installerCache"],["backup-heading","settingsPage.backups"],["github-heading","settingsPage.githubBackups"],["native-managers-heading","nativeManagers.title"],["external-adapters-heading","externalAdapters.title"],["private-provider-heading","privateProvider.settingsTitle"],["api-token-heading","settingsPage.apiToken"]] as item}
-          <button type="button" class="secondary" onclick={()=>document.getElementById(item[0])?.scrollIntoView({block:"start"})}>{t(item[1])}</button>
+        {#each [["themes-heading","themes.managerTitle"],["keymap-heading","keymapReview.title"],["language-heading","settingsPage.language"],["startup-heading","settingsPage.appBehavior"],["update-checks-heading","settingsPage.updateChecks"],["release-notes-translation-heading","settingsPage.releaseNotesTranslation"],...(portableSupported?[["portable-root-heading","portable.defaultRoot"]]:[]),["installer-cache-heading","settingsPage.installerCache"],["backup-heading","settingsPage.backups"],["github-heading","settingsPage.githubBackups"],["native-managers-heading","nativeManagers.title"],["external-adapters-heading","externalAdapters.title"],["private-provider-heading","privateProvider.settingsTitle"],["api-token-heading","settingsPage.apiToken"]] as item}
+          <button type="button" class="secondary" onclick={()=>{const target=document.getElementById(item[0]);if(target){target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:"start"});}else showSnackbar(t("operations.notCompleted"));}}>{t(item[1])}</button>
         {/each}
       </nav>
       <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="themes-heading"><h2 id="themes-heading">{t("themes.managerTitle")}</h2><div class="group-body"><ThemeManager/></div></section>
+      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="keymap-heading"><h2 id="keymap-heading">{t("keymapReview.title")}</h2><div class="group-body"><KeymapReview/></div></section>
       <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="language-heading">
         <h2 id="language-heading">{t("settingsPage.language")}</h2>
         <div class="group-body">
@@ -771,7 +825,8 @@ import { locale, locales, t } from "#lib/i18n";
       </section>
       <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="update-checks-heading">
         <h2 id="update-checks-heading">{t("settingsPage.updateChecks")}</h2>
-        <label class="setting-row"><span class="setting-copy"><strong>{t("automation.notify")}</strong><span>{t("automation.notifyHint")}</span></span><input type="checkbox" checked={notifyUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.notifications",value);notifyUpdates=value;});}} /></label>
+        <label class="setting-row"><span class="setting-copy"><strong>{t("automation.notify")}</strong><span>{t("automation.notifyHint")}</span></span><input type="checkbox" checked={notifyUpdates} disabled={!ready || busy||notifyPermissionBusy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{try{if(value)await enableNotifyPermission();await setSetting("plugins.updateChecks.notifications",value);}finally{notifyUpdates=getSetting("plugins.updateChecks.notifications")===true;}});}} /></label>
+        <p role="status">{t("automation.permission."+notifyPermission)}</p>{#if notifyPermission!=="granted"}<button type="button" class="secondary" disabled={busy||notifyPermissionBusy} onclick={enableNotifyPermission}>{t("automation.requestPermission")}</button>{/if}
         <label class="setting-row"><span class="setting-copy"><strong>{t("automation.prefetch")}</strong><span>{t("automation.prefetchHint")}</span></span><input type="checkbox" checked={prefetchUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.prefetch",value);prefetchUpdates=value;});}} /></label>
         <label class="setting-row"><span class="setting-copy"><strong>{t("automatic.title")}</strong><span>{t("automatic.globalHint")}</span></span><input type="checkbox" checked={automaticUpdatesEnabled} disabled={!ready||busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.automaticUpdates.enabled",value);automaticUpdatesEnabled=value;});}} /></label>
         <div class="group-body"><AutomationPolicyEditor config={getSettings().plugins.automaticUpdates} disabled={!ready||busy} onSave={saveGlobalAutomationPolicy}/></div>
@@ -982,15 +1037,21 @@ import { locale, locales, t } from "#lib/i18n";
               <option value="replace">{t("settingsPage.replaceOption")}</option>
             </select>
           </label>
-          {#if importMode === "replace"}<p class="warning">{t("settingsPage.replaceWarning")}</p>{/if}
+          {#if importMode === "replace"}
+            <p class="warning">{t("settingsPage.replaceWarning")}</p>
+            <details><summary>{t("settingsPage.backupRemovedApps", {count:removedByBackup.length})}</summary>
+              <ul>{#each removedByBackup as source (source.id)}<li>{source.repo} — {source.id}</li>{/each}</ul>
+            </details>
+          {/if}
+          {#if backupReviewStale}<p class="warning" role="status">{t("settingsPage.backupReviewChanged")}</p><button class="secondary" disabled={busy} onclick={()=>reviewedSettings=getSettings()}>{t("settingsPage.backupReviewAgain")}</button>{/if}
           <label class="check-field"><input type="checkbox" bind:checked={applyPreferences} disabled={busy} />{t("settingsPage.applyPreferences")}</label>
           <p>{t("settingsPage.backupPrefs")}</p>
           {#if pendingBackup.settings.plugins?.updateChecks}<label class="check-field"><input type="checkbox" bind:checked={applySchedule} disabled={busy||!applyPreferences}/>{t("settingsPage.restoreSchedule")}</label><p>{t("settingsPage.scheduleWarning")}</p>{/if}
           {#if pendingBackup.settings.appearance}<label class="check-field"><input type="checkbox" bind:checked={applyAppearance} disabled={busy}/>{t("settingsPage.restoreAppearance")}</label><p>{t("settingsPage.appearanceWarning")}</p>{/if}
           <p>{t("settingsPage.identifiersPreserved")}</p>
           <div class="actions">
-            <button disabled={busy||isSettingsRestartRequired()} onclick={() => run(applyImport)}>{t("settingsPage.confirmImport")}</button>
-            <button class="secondary" disabled={busy} onclick={() => pendingBackup = null}>{t("settingsPage.cancel")}</button>
+            <button disabled={busy||backupReviewStale||isSettingsRestartRequired()} onclick={() => run(applyImport)}>{t("settingsPage.confirmImport")}</button>
+            <button class="secondary" disabled={busy} onclick={() => {pendingBackup = null;reviewedSettings = null;}}>{t("settingsPage.cancel")}</button>
           </div>
         </div>
       </section>
@@ -1108,9 +1169,15 @@ import { locale, locales, t } from "#lib/i18n";
         <h2 id="api-token-heading">{t("settingsPage.apiToken")}</h2>
         <div class="group-body">
           <p>{t("settingsPage.apiTokenDesc")}</p>
-          {#if apiTokenSaved}
+          {#if apiTokenStatusLoading}
+            <p role="status">{t("status.checking")}</p>
+          {:else if !apiTokenKnown}
+            <p role="status">{t("settingsPage.apiTokenStatusUnknown")}</p>
+            <button disabled={busy} onclick={readApiTokenStatus}>{t("actions.refresh")}</button>
+          {:else if apiTokenSaved}
             <div class="account-row">
               <strong>{t("settingsPage.apiTokenSaved")}</strong>
+              <button class="secondary" disabled={busy} onclick={verifyApiToken}>{t("settingsPage.apiTokenCheck")}</button>
               <button class="secondary" disabled={busy} onclick={clearApiToken}>{apiTokenBusy ? t("settingsPage.removing") : t("settingsPage.removeToken")}</button>
             </div>
             <p>{t("settingsPage.apiTokenStored")}</p>
@@ -1151,7 +1218,7 @@ import { locale, locales, t } from "#lib/i18n";
         </div>
       {/if}
       <div class="actions">
-        <button class="secondary" type="button" disabled={releaseNotesTranslationPending} onclick={cancelReleaseNotesTranslation}>{t("settingsPage.cancel")}</button>
+        <button class="secondary" type="button" disabled={translationCommitting||translationAbort?.signal.aborted===true} onclick={cancelReleaseNotesTranslation}>{t("settingsPage.cancel")}</button>
         <button type="button" disabled={releaseNotesTranslationPending} onclick={confirmReleaseNotesTranslation}>
           {releaseNotesTranslationPending ? t("settingsPage.downloading") : t("settingsPage.downloadAndEnable")}
         </button>

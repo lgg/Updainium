@@ -154,6 +154,13 @@
                     "stable",
                     "pre-release"
                   ]
+                },
+                "auth": {
+                  "enum": [
+                    "public",
+                    "private"
+                  ],
+                  "description": "Explicit release repository authentication, independent of catalog access. Omitted values default conservatively based on feed visibility."
                 }
               },
               "allOf": [
@@ -201,6 +208,28 @@
                     "not": {
                       "required": [
                         "packageIdentity"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "provider": {
+                        "enum": [
+                          "native",
+                          "metadata"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider"
+                    ]
+                  },
+                  "then": {
+                    "not": {
+                      "required": [
+                        "auth"
                       ]
                     }
                   }

@@ -79,11 +79,19 @@ test("Chocolatey and RPM initial installs require reviewed exact versions",()=>{
 });
 test("system Flatpak and global Scoop preserve reviewed scope",()=>{
  for(const identity of [{manager:"flatpak",id:"org.example.App",source:"flathub",scope:"system",variant:"x86_64/stable"},{manager:"scoop",id:"git",source:"main",scope:"machine"}] as const){
-  const app:TrackedSource={...source,packageIdentity:identity};
+  const app:TrackedSource={...source,packageIdentity:identity,...(identity.manager==="flatpak"?{nativeInstalledRevision:"a".repeat(64),nativeTargetRevision:"b".repeat(64)}:{})};
   assert.equal(reviewNativeAction(app,state,"update")?.identity.scope,identity.scope);
  }
 });
 
+test("revision-only Snap updates require exact distinct reviewed revisions",()=>{
+ const app:TrackedSource={...source,packageIdentity:{manager:"snap",id:"curl",source:"snap",scope:"system"},version:"1",nativeInstalledRevision:"123",nativeTargetRevision:"124"};
+ const reviewed=reviewNativeAction(app,state,"update");
+ assert.equal(reviewed?.expectedRevision,"123");assert.equal(reviewed?.targetRevision,"124");
+ assert.equal(reviewNativeAction({...app,nativeTargetRevision:"123"},state,"update"),undefined);
+ assert.equal(reviewNativeAction({...app,nativeTargetRevision:undefined},state,"update"),undefined);
+ assert.notEqual(reviewNativeAction({...app,nativeTargetRevision:"125"},state,"update")?.key,reviewed?.key);
+});
 test("RPM removal binds an exact non-core installed EVR",()=>{
  const app:TrackedSource={...source,packageIdentity:{manager:"dnf",id:"curl.x86_64",source:"rpm",scope:"system"}};
  assert.equal(reviewNativeAction(app,state,"uninstall"),undefined);
@@ -97,4 +105,17 @@ test("RPM repository choice is part of the reviewed operation",()=>{
  const first=reviewNativeAction({...app,nativeOptions:{rpmRepository:"fedora"}},observed,"update");
  const second=reviewNativeAction({...app,nativeOptions:{rpmRepository:"updates"}},observed,"update");
  assert.ok(first&&second);assert.notEqual(first.key,second.key);
+});
+
+import {nativeVersionState} from "../src/lib/packageIdentity.ts";
+test("revision-aware status cannot certify incomplete or contradictory updates",()=>{
+ const app:TrackedSource={...source,packageIdentity:{manager:"snap",id:"curl",source:"snap",scope:"system"},version:"1",nativeInstalledRevision:"123",nativeTargetRevision:"124"};
+ assert.equal(nativeVersionState(app,"1"),"update-available");
+ assert.equal(nativeVersionState({...app,skippedVersion:"1"},"1"),"blocked");
+ assert.equal(nativeVersionState({...app,nativeInstalledRevision:undefined},"1"),"installed");
+ assert.equal(nativeVersionState({...app,nativeTargetRevision:"123"},"1"),"up-to-date");
+ assert.equal(nativeVersionState({...app,nativeTargetRevision:undefined},"1"),"up-to-date");
+ assert.equal(nativeVersionState({...app,version:"2",nativeTargetRevision:undefined},"1"),"installed");
+ assert.equal(nativeVersionState({...app,version:"2",nativeTargetRevision:"123"},"1"),"installed");
+ assert.equal(nativeVersionState({...app,nativeTargetRevision:"bad"},"1"),"installed");
 });

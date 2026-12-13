@@ -29,12 +29,12 @@ fn blocked(row:&Value,target:&str)->bool{
 }
 /// The native manager is authoritative about available updates, not the
 /// direct-release comparator. An absent package cannot have an observed upgrade.
-fn native_state(row:&Value,installed:Option<&str>,available:Option<&str>)->&'static str{
+fn native_state(row:&Value,installed:Option<&str>,available:Option<&str>,revision_changed:bool)->&'static str{
     match (installed,available){
         (None,None)=>"not-installed",
         (None,Some(_))=>"unknown",
         (Some(_),None)=>"up-to-date",
-        (Some(current),Some(target)) if current==target=>"up-to-date",
+        (Some(current),Some(target)) if current==target&&!revision_changed=>"up-to-date",
         (Some(_),Some(target)) if blocked(row,target)||version_semantics::policy_ignored(row,external_store::now_ms())=>"unknown",
         (Some(_),Some(_))=>"update-available",
     }
@@ -143,12 +143,21 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
     row["externalStatus"]=json!({"installedVersion":local_installed,"latestVersion":local_latest,"releaseCheckedAt":release_now,"installedCheckedAt":if installed_confirmed{Some(now)}else{None},"releaseSucceeded":true,"updateState":state});
     (public_state=="unknown",json!({"id":id,"installedVersion":public_installed,"latestVersion":public_latest,"updateState":public_state,"checkedAt":now}))
 }
+fn attempt_order(row:&Value)->u64{
+    // An actual attempted observation advances its position; an unattempted
+    // item retains its prior position even if the global deadline expires.
+    row["checkedAt"].as_str().and_then(|v|{
+        chrono::DateTime::parse_from_rfc3339(v).ok().and_then(|d|u64::try_from(d.timestamp_millis()).ok())
+            .or_else(||httpdate::parse_http_date(v).ok().and_then(|d|d.duration_since(std::time::UNIX_EPOCH).ok()).map(|d|d.as_millis().min(u64::MAX as u128) as u64))
+    }).unwrap_or(0)
+}
 fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
     let _lease=match external_store::CatalogLease::acquire(directory){
         Ok(lease)=>lease,
         Err(e) if e=="Catalog writer is busy."=>return response(6,"busy","catalog-writer"),
         Err(_)=>return response(4,"error","catalog-lease"),
     };
+    if crate::appearance::recover_pending(directory).is_err(){return response(4,"error","appearance-recovery");}
     let original=match external_store::read_settings(directory){
         Ok(Some(raw))=>raw,Ok(None)=>return response(0,"missing","catalog-missing"),Err(_)=>return response(4,"error","catalog-read")
     };
@@ -165,7 +174,9 @@ fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
     (if partial{5}else{0},json!({"apiVersion":API_VERSION,"state":if partial{"partial"}else{"ready"},"apps":rows}))
 }
 pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Result<(bool,bool,Vec<Value>),String>{
-    let selected=match select(root,&scope){Ok(v)=>v,Err(e)=>return Err(e.to_owned())};
+    let mut selected=match select(root,&scope){Ok(v)=>v,Err(e)=>return Err(e.to_owned())};
+    let source_rows=root["sources"].as_array().expect("validated sources");
+    selected.sort_by_key(|&index| attempt_order(&source_rows[index]));
     let sources=root["sources"].as_array_mut().expect("validated sources");
     let duplicates=external_store::duplicate_catalog_keys(sources);
     let mut batch=package_managers::NativeCheckBatch::default();
@@ -176,6 +187,10 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
     let mut changed=false;
     for index in selected{
         let id=sources[index]["id"].as_str().unwrap_or_default().to_owned();
+        if Instant::now()>=deadline{
+            partial=true;rows.push(json!({"id":id,"updateState":"unknown","reason":"not-attempted-deadline"}));continue;
+        }
+        sources[index]["checkedAt"]=json!(httpdate::fmt_http_date(SystemTime::now()));
         let identity=sources[index]["packageIdentity"].clone();
         if !crate::tracked_authority::valid_route_shape(&sources[index])||(!identity.is_null()&&!package_managers::valid_catalog_binding(&sources[index])){
             partial=true;changed=true;rows.push(failed_direct(&mut sources[index],&id,"invalid-source-binding"));continue;
@@ -185,15 +200,15 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
             if duplicate{
                 partial=true;changed=true;rows.push(failed_direct(&mut sources[index],&id,"duplicate-direct-identity"));continue;
             }
-            let (incomplete,status)=direct_check(&mut sources[index],&id,&cache,&tokens,deadline,plugins);
+            let source_deadline=deadline.min(Instant::now()+Duration::from_secs(30));
+            let (incomplete,status)=direct_check(&mut sources[index],&id,&cache,&tokens,source_deadline,plugins);
             partial|=incomplete;changed=true;rows.push(status);continue;
         }
-        let reason=if duplicate{"duplicate-identity"}
-            else if Instant::now()>=deadline{"deadline"}
-            else {""};
+        let reason=if duplicate{"duplicate-identity"}else{""};
         if !reason.is_empty(){partial=true;changed=true;sources[index]["externalStatus"]=json!({"updateState":"unknown","releaseSucceeded":false});sources[index]["releaseCheckSucceeded"]=json!(false);rows.push(json!({"id":id,"updateState":"unknown","reason":reason}));continue;}
         let result=batch.check(directory,&identity,deadline,sources[index]["nativeOptions"]["rpmRepository"].as_str());
         let row=&mut sources[index];
+        for field in ["nativeInstalledRevision","nativeTargetRevision"]{row.as_object_mut().expect("validated source").remove(field);}
         let now=external_store::now_ms();
         let (installed,available)=match result {
             Ok((i,a)) if Instant::now()<deadline=>(i,a),
@@ -204,8 +219,20 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
                 rows.push(json!({"id":id,"updateState":"unknown","reason":"native-query-incomplete"}));continue;
             }
         };
+        let revision_changed=matches!((&installed.revision,&available.revision),(Some(from),Some(to)) if from!=to);
+        let contradictory_revision=matches!((&installed.revision,&available.revision),(Some(from),Some(to)) if from==to)&&installed.version!=available.version;
+        if contradictory_revision{
+            partial=true;changed=true;
+            row["externalStatus"]=json!({"updateState":"unknown","releaseSucceeded":false});
+            row["releaseCheckSucceeded"]=json!(false);
+            rows.push(json!({"id":id,"updateState":"unknown","reason":"native-revision-conflict"}));continue;
+        }
+        if let Some(value)=installed.revision{row["nativeInstalledRevision"]=json!(value);}
+        if let Some(value)=available.revision{row["nativeTargetRevision"]=json!(value);}
+        let installed=installed.version;
+        let available=available.version;
         let latest=available.as_deref().or(installed.as_deref());
-        let state=native_state(row,installed.as_deref(),available.as_deref());
+        let state=native_state(row,installed.as_deref(),available.as_deref(),revision_changed);
         let public_installed=installed.as_deref().filter(|v|native_version(v));
         let public_latest=latest.filter(|v|native_version(v));
         let public_state=if installed.is_some()&&public_installed.is_none()||latest.is_some()&&public_latest.is_none(){"unknown"}else{state};
@@ -235,6 +262,14 @@ pub fn run(scope:CheckScope)->(u8,Value){
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn oldest_attempt_is_prioritized_without_advancing_unattempted_sources(){
+        let mut rows=vec![json!({"id":"a","checkedAt":"Sat, 12 Dec 2026 19:00:00 GMT"}),json!({"id":"b"}),json!({"id":"c","checkedAt":"2026-12-12T18:00:00.000Z"})];
+        rows.sort_by_key(attempt_order);
+        assert_eq!(rows.iter().map(|r|r["id"].as_str().unwrap()).collect::<Vec<_>>(),vec!["b","c","a"]);
+        rows[0]["checkedAt"]=json!("Sat, 12 Dec 2026 20:00:00 GMT");
+        rows.sort_by_key(attempt_order);
+        assert_eq!(rows[0]["id"],"c");
+    }
     #[test]fn selection_and_policy(){
         let root=json!({"version":1,"sources":[{"id":"a"},{"id":"b"}],"plugins":{"favorites":["b"]}});
         assert_eq!(select(&root,&CheckScope::Favorites),Ok(vec![1]));
@@ -262,14 +297,17 @@ mod tests{
     }
     #[test]fn native_update_evidence_is_not_guessed_or_compared_as_semver(){
         let row=json!({});
-        assert_eq!(native_state(&row,None,None),"not-installed");
-        assert_eq!(native_state(&row,None,Some("2")),"unknown");
-        assert_eq!(native_state(&row,Some("2:1.0-1"),Some("2:1.0-2")),"update-available");
+        assert_eq!(native_state(&row,None,None,false),"not-installed");
+        assert_eq!(native_state(&row,Some("2"),Some("2"),true),"update-available");
+        assert_eq!(native_state(&json!({"skippedVersion":"2"}),Some("2"),Some("2"),true),"unknown");
+        assert_eq!(native_state(&row,Some("2"),Some("2"),false),"up-to-date");
+        assert_eq!(native_state(&row,None,Some("2"),false),"unknown");
+        assert_eq!(native_state(&row,Some("2:1.0-1"),Some("2:1.0-2"),false),"update-available");
         assert!(native_version("1.2.3,build42"));
-        assert_eq!(native_state(&row,Some("1.0,1"),Some("1.0,2")),"update-available");
-        assert_eq!(native_state(&json!({"ignoreIndefinitely":true}),Some("1"),Some("2")),"unknown");
-        assert_eq!(native_state(&row,Some("2:1.0-1"),None),"up-to-date");
-        assert_eq!(native_state(&json!({"pinnedVersion":"2:1.0-1"}),Some("2:1.0-1"),Some("2:1.0-2")),"unknown");
+        assert_eq!(native_state(&row,Some("1.0,1"),Some("1.0,2"),false),"update-available");
+        assert_eq!(native_state(&json!({"ignoreIndefinitely":true}),Some("1"),Some("2"),false),"unknown");
+        assert_eq!(native_state(&row,Some("2:1.0-1"),None,false),"up-to-date");
+        assert_eq!(native_state(&json!({"pinnedVersion":"2:1.0-1"}),Some("2:1.0-1"),Some("2:1.0-2"),false),"unknown");
     }
     #[test]fn malformed_routes_are_rejected_before_provider_or_manager_queries(){
         let mut root=json!({"version":1,"sources":[

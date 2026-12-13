@@ -270,7 +270,7 @@ fn parse_items(text:&str,id:&str,limit:usize)->Result<Vec<Item>,String>{
     Ok(reply.items)
 }
 fn package(row:Item)->Package{
-    Package{id:row.identity.id,version:Some(row.version),source:Some(row.identity.source),scope:Some(row.identity.scope),variant:None,channel:None,repository:None}
+    Package{id:row.identity.id,version:Some(row.version),source:Some(row.identity.source),scope:Some(row.identity.scope),variant:None,channel:None,repository:None,revision:None}
 }
 fn candidate(text:&str,installed:&Item)->Result<(Option<String>,bool),String>{
     let reply:UpdateReply=serde_json::from_str(text).map_err(|_|"Invalid external update response.")?;
@@ -361,6 +361,7 @@ pub async fn package_adapter_preview(app:tauri::AppHandle)->Result<Option<Review
 #[tauri::command]
 pub async fn package_adapter_register(app:tauri::AppHandle,manifest_path:String,fingerprint:String)->Result<bool,String>{
     tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
         let _lease=LEASE.try_lock().map_err(|_|"An external adapter operation is active.")?;
         let dir=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
         let row=preview(Path::new(&manifest_path))?;
@@ -379,6 +380,7 @@ pub async fn package_adapter_list(app:tauri::AppHandle)->Result<Vec<Entry>,Strin
 #[tauri::command]
 pub async fn package_adapter_enable(app:tauri::AppHandle,id:String,enabled:bool)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
         let _lease=LEASE.try_lock().map_err(|_|"An external adapter operation is active.")?;
         let dir=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
         let mut row=load(&dir,&id)?;
@@ -389,6 +391,7 @@ pub async fn package_adapter_enable(app:tauri::AppHandle,id:String,enabled:bool)
 #[tauri::command]
 pub async fn package_adapter_remove(app:tauri::AppHandle,id:String)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
         let _lease=LEASE.try_lock().map_err(|_|"An external adapter operation is active.")?;
         let dir=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
         if !registry_exists(&dir)?{return Err("External adapter trust directory is unavailable.".into());}
@@ -399,7 +402,10 @@ pub async fn package_adapter_remove(app:tauri::AppHandle,id:String)->Result<(),S
 #[tauri::command]
 pub async fn package_adapter_query(app:tauri::AppHandle,id:String,request:ManagerQuery,request_id:String)->Result<QueryResult,String>{
     let active=Active::begin(request_id)?;
-    tauri::async_runtime::spawn_blocking(move||query_manual_with_cancel(&app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?,&id,request,&active.flag)).await.map_err(|_|"External adapter query failed.".to_owned())?
+    tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
+        query_manual_with_cancel(&app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?,&id,request,&active.flag)
+    }).await.map_err(|_|"External adapter query failed.".to_owned())?
 }
 #[tauri::command]
 pub fn package_adapter_cancel(request_id:String)->Result<bool,String>{

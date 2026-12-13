@@ -5,8 +5,17 @@ const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn find_executable(name: &str, dirs: &[PathBuf]) -> Result<PathBuf, String> {
-    dirs.iter().filter(|dir| dir.is_absolute()).map(|dir| dir.join(name))
-        .find(|path| is_candidate(path)).ok_or_else(|| format!("Required local executable {name} was not found."))
+    let mut candidates=dirs.iter().filter(|dir|dir.is_absolute()).map(|dir|dir.join(name)).filter(|path|is_candidate(path));
+    let first=candidates.next().ok_or_else(||format!("Required local executable {name} was not found."))?;
+    if name=="brew"{
+        let canonical=fs::canonicalize(&first).map_err(|_|"Cannot verify Homebrew executable identity.")?;
+        for candidate in candidates{
+            if fs::canonicalize(candidate).map_err(|_|"Cannot verify Homebrew executable identity.")?!=canonical{
+                return Err("Multiple Homebrew installations found. Select a single installation before managing packages.".into());
+            }
+        }
+    }
+    Ok(first)
 }
 
 pub(crate) struct Capture { path: PathBuf, file: File }
@@ -211,4 +220,19 @@ mod tests{
         std::thread::sleep(Duration::from_millis(1100));
         assert_eq!(stdout.read().unwrap(),"early");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn brew_discovery_rejects_multiple_executables_but_accepts_aliases(){
+    use std::os::unix::fs::{PermissionsExt,symlink};
+    let root=std::env::temp_dir().join(format!("updainium-brew-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+    let a=root.join("a");let b=root.join("b");fs::create_dir_all(&a).unwrap();fs::create_dir_all(&b).unwrap();
+    fs::write(a.join("brew"),b"fixture").unwrap();fs::set_permissions(a.join("brew"),fs::Permissions::from_mode(0o700)).unwrap();
+    symlink(a.join("brew"),b.join("brew")).unwrap();
+    assert_eq!(find_executable("brew",&[a.clone(),b.clone()]).unwrap(),a.join("brew"));
+    fs::remove_file(b.join("brew")).unwrap();fs::write(b.join("brew"),b"other").unwrap();fs::set_permissions(b.join("brew"),fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(find_executable("brew",&[a.clone(),b.clone()]).is_err());
+    assert!(find_executable("brew",&[b,a]).is_err());
+    fs::remove_dir_all(root).unwrap();
 }

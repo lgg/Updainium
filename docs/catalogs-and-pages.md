@@ -18,7 +18,7 @@ The Pages setting could not be read or changed through the available GitHub conn
 
 ## Remaining verification and scope
 
-- New TypeScript/Rust/Svelte code and regression tests must be run on the approved Windows self-hosted runner; no new CI was dispatched during this code pass.
+- New TypeScript/Rust/Svelte code and regression tests must be run on GitHub-hosted `windows-2022`; no new CI was dispatched during this code pass.
 - Independent credential references for multiple private catalog accounts, durable private offline behavior without exposing revoked content, full private-entry diff and mocked HTTP/credential-revocation integration coverage need completion/review.
 - Full localized site and interface are part of #19, not the current English site.
 - #24 tracks manual acceptance separately. Do not overwrite the existing v2.0.0 release; publish a distinct follow-up version only after verification.

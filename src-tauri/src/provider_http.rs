@@ -58,14 +58,19 @@ fn validated_url(value: &str) -> Result<Url, String> {
     Ok(url)
 }
 fn client(private: bool) -> Result<Client,String> {
-    Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(25))
+    static PUBLIC:OnceLock<Client>=OnceLock::new();
+    static PRIVATE:OnceLock<Client>=OnceLock::new();
+    let slot=if private{&PRIVATE}else{&PUBLIC};
+    if let Some(client)=slot.get(){return Ok(client.clone());}
+    let built=Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(25))
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if !private && attempt.previous().len() < 4 && attempt.url().scheme() == "https" &&
                 attempt.url().username().is_empty() && attempt.url().password().is_none() &&
                 attempt.previous().first().is_some_and(|url| url.origin() == attempt.url().origin()) {
                 attempt.follow()
             } else { attempt.stop() }
-        })).build().map_err(|_| "Could not initialize provider HTTP client.".into())
+        })).build().map_err(|_| "Could not initialize provider HTTP client.".to_owned())?;
+    Ok(slot.get_or_init(||built).clone())
 }
 fn github_url(url: &Url) -> bool { url.host_str() == Some("api.github.com") && url.port().is_none() }
 fn github_credential_endpoint(url:&Url)->bool{
@@ -200,17 +205,26 @@ fn public_search_payload(payload:Value)->Result<Value,Failure>{
     Ok(serde_json::json!({"items":public,"incomplete_results":dropped||payload.get("incomplete_results").and_then(Value::as_bool)==Some(true)}))
 }
 
-async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Option<&Credential>, search: bool,private:bool) -> Result<Page,Failure> {
+async fn fetch_one(cache: &PageCache, client: &Client, url: Url, credential: Option<&Credential>, search: bool,private:bool) -> Result<Page,Failure> {
     let token=credential.map(|value|value.token.as_str());
     let key = format!("{}|{}|{}|{:?}",url.as_str(),auth_scope(token),private,credential.map(|value|value.provider));
     let budget = rate_key(&url,token,search);
-    if let Some((_,entry)) = state.pages.iter().find(|(old,_)| old == &key) {
-        if !private && entry.time.elapsed() < TTL {
-            let mut page = entry.page.clone(); page.cached = true; return Ok(page);
+    if !private {
+        let state=cache.0.lock().await;
+        if let Some((_,entry))=state.pages.iter().find(|(old,entry)|old==&key&&entry.time.elapsed()<TTL){
+            let mut page=entry.page.clone();page.cached=true;return Ok(page);
         }
     }
-    let _budget_lease=acquire_rate_budget(&budget).await.map_err(Failure::Other)?;
-    let old = state.pages.iter().find(|(old,_)| old == &key).map(|(_,entry)| entry.clone());
+    let _budget_lease=tokio::time::timeout(Duration::from_secs(30),acquire_rate_budget(&budget)).await
+        .map_err(|_|Failure::Other("Provider request queue is busy; retry later.".into()))?.map_err(Failure::Other)?;
+    let old={
+        let state=cache.0.lock().await;
+        let old=state.pages.iter().find(|(old,_)|old==&key).map(|(_,entry)|entry.clone());
+        if let Some(entry)=&old{
+            if !private&&entry.time.elapsed()<TTL{let mut page=entry.page.clone();page.cached=true;return Ok(page);}
+        }
+        old
+    };
     let mut request = client.get(url.clone()).header("User-Agent","Updainium").header("Accept","application/json");
     if let Some(credential) = credential { request = private_provider::apply(request,credential).map_err(Failure::Other)?; }
     if let Some(entry) = &old {
@@ -232,7 +246,7 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Opt
                 }
             }
             let page = entry.page.clone();
-            put_cache(state,key,entry);
+            put_cache(&mut *cache.0.lock().await,key,entry);
             return Ok(page);
         }
         return Err(Failure::Other("Provider returned an unexpected not-modified response.".into()));
@@ -241,7 +255,7 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Opt
         // Authorization may have changed across pages or repositories.
         // Remove all private pages for this credential, not just this URL.
         let suffix=format!("|{}|true|{:?}",auth_scope(token),credential.map(|value|value.provider));
-        state.pages.retain(|(old,_)|!old.ends_with(&suffix));
+        cache.0.lock().await.pages.retain(|(old,_)|!old.ends_with(&suffix));
     }
     if status.as_u16() == 404 { return Err(Failure::NotFound); }
     if status.as_u16() == 401 { return Err(Failure::Unauthorized); }
@@ -274,7 +288,7 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Opt
     let payload: Value = serde_json::from_slice(&body).map_err(|_| Failure::Other("Provider returned invalid JSON.".into()))?;
     let payload=if search{public_search_payload(payload)?}else{payload};
     let page = Page { payload, has_next: has_next(&headers,&url), fetched_at: now_epoch(), cached:false };
-    put_cache(state,key,Cached {page:page.clone(),time:Instant::now(),etag:headers.get(ETAG).cloned(),last_modified:headers.get(LAST_MODIFIED).cloned()});
+    put_cache(&mut *cache.0.lock().await,key,Cached {page:page.clone(),time:Instant::now(),etag:headers.get(ETAG).cloned(),last_modified:headers.get(LAST_MODIFIED).cloned()});
     Ok(page)
 }
 
@@ -305,9 +319,8 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
     }
     let public_credential=token.map(|token|Credential{provider:Provider::Github,token});
     let client = client(private_scope.is_some()||public_credential.is_some())?;
-    // One bounded request at a time: duplicate callers use the cached page, and concurrent
-    // refreshes cannot race past the provider's recorded rate-limit state.
-    let mut state = tokio::time::timeout(Duration::from_secs(30),cache.0.lock()).await.map_err(|_|"Provider request queue is busy; retry later.")?;
+    // Rate-budget leases serialize requests within their scope, not across unrelated providers.
+    let deadline=tokio::time::Instant::now()+Duration::from_secs(60);
     for url in urls {
         // A public release endpoint can return private repository metadata
         // when called with a broad GitHub token. Only explicitly private
@@ -317,7 +330,7 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
             if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
         }
         if search&&github::api_token(tokens.clone()).await?.as_deref()!=public_credential.as_ref().map(|value|value.token.as_str()){return Err("GitHub search credential changed; review again.".into());}
-        let result = fetch_one(&mut state,&client,url,credential,search,private_scope.is_some()).await;
+        let result = tokio::time::timeout_at(deadline,fetch_one(cache,&client,url,credential,search,private_scope.is_some())).await.map_err(|_|"Provider request deadline exceeded.".to_owned())?;
         if search&&github::api_token(tokens.clone()).await?.as_deref()!=public_credential.as_ref().map(|value|value.token.as_str()){return Err("GitHub search credential changed; review again.".into());}
         if let (Some(scope),Some(credential))=(&private_scope,&private_credential){
             if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
@@ -336,8 +349,8 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
 
 #[tauri::command]
 pub async fn fetch_provider_page(api_urls: Vec<String>, private_access: Option<PrivateAccess>, token_state: tauri::State<'_, ApiTokenState>,
-    cache: tauri::State<'_, PageCache>) -> Result<Page,String> {
-    fetch_page(&cache,&token_state,api_urls,Mode::History,private_access).await
+    cache: tauri::State<'_, PageCache>,request_id:Option<String>,requests:tauri::State<'_,MetadataRequests>) -> Result<Page,String> {
+    requests.run(request_id,fetch_page(&cache,&token_state,api_urls,Mode::History,private_access)).await
 }
 
 fn search_permission(root:&Value, requested_anonymous:bool)->Result<bool,String>{
@@ -354,7 +367,7 @@ fn search_permission(root:&Value, requested_anonymous:bool)->Result<bool,String>
 #[derive(Default)]
 struct SearchRegistry {
     active:HashMap<String,AbortHandle>,
-    cancelled:VecDeque<(String,Instant)>,
+    early:crate::request_registry::EarlyCancellation,
 }
 #[derive(Default)]
 pub struct SearchRequests(StdMutex<SearchRegistry>);
@@ -369,8 +382,7 @@ impl SearchRequests{
     fn start(&self,id:String)->Result<(SearchLease<'_>,AbortRegistration),String>{
         if !valid_search_id(&id){return Err("Invalid repository search request ID.".into());}
         let mut state=self.0.lock().map_err(|_|"Repository search state unavailable.")?;
-        state.cancelled.retain(|(_,at)|at.elapsed()<Duration::from_secs(60));
-        if state.cancelled.iter().any(|(cancelled,_)|cancelled==&id){return Err("Repository search cancelled.".into());}
+        state.early.check(&id)?;
         if state.active.len()>=4||state.active.contains_key(&id){return Err("Too many active or duplicate repository search requests.".into());}
         let (abort,registration)=AbortHandle::new_pair();
         state.active.insert(id.clone(),abort);
@@ -380,12 +392,44 @@ impl SearchRequests{
         if !valid_search_id(&id){return Err("Invalid repository search request ID.".into());}
         let mut state=self.0.lock().map_err(|_|"Repository search state unavailable.")?;
         if let Some(abort)=state.active.get(&id){abort.abort();}
-        state.cancelled.retain(|(old,at)|old!=&id&&at.elapsed()<Duration::from_secs(60));
-        if state.cancelled.len()>=64{state.cancelled.pop_front();}
-        state.cancelled.push_back((id,Instant::now()));
+        state.early.remember(&id)?;
         Ok(())
     }
 }
+#[derive(Default)]
+struct MetadataRegistry{
+    active:HashMap<String,AbortHandle>,
+    early:crate::request_registry::EarlyCancellation,
+}
+#[derive(Default)]
+pub(crate) struct MetadataRequests(StdMutex<MetadataRegistry>);
+struct MetadataLease<'a>{requests:&'a MetadataRequests,id:String}
+impl Drop for MetadataLease<'_>{
+    fn drop(&mut self){if let Ok(mut state)=self.requests.0.lock(){state.active.remove(&self.id);}}
+}
+impl MetadataRequests{
+    fn start(&self,id:String)->Result<(MetadataLease<'_>,AbortRegistration),String>{
+        let mut state=self.0.lock().map_err(|_|"Metadata request registry unavailable.")?;
+        state.early.check(&id)?;
+        if state.active.len()>=8||state.active.contains_key(&id){return Err("Too many active or duplicate metadata requests.".into());}
+        let (abort,registration)=AbortHandle::new_pair();
+        state.active.insert(id.clone(),abort);
+        Ok((MetadataLease{requests:self,id},registration))
+    }
+    fn cancel(&self,id:&str)->Result<(),String>{
+        let mut state=self.0.lock().map_err(|_|"Metadata request registry unavailable.")?;
+        state.early.remember(id)?;
+        if let Some(abort)=state.active.get(id){abort.abort();}
+        Ok(())
+    }
+    pub(crate) async fn run<T>(&self,id:Option<String>,work:impl std::future::Future<Output=Result<T,String>>)->Result<T,String>{
+        let Some(id)=id else{return work.await;};
+        let (_lease,registration)=self.start(id)?;
+        Abortable::new(work,registration).await.unwrap_or_else(|_|Err("Metadata request cancelled.".into()))
+    }
+}
+#[tauri::command]
+pub(crate) fn cancel_metadata_request(request_id:String,requests:tauri::State<'_,MetadataRequests>)->Result<(),String>{requests.cancel(&request_id)}
 #[tauri::command]
 pub fn cancel_github_repository_search(request_id:String,requests:tauri::State<'_,SearchRequests>)->Result<(),String>{
     requests.cancel(request_id)
@@ -422,6 +466,19 @@ pub async fn search_github_repositories(app:tauri::AppHandle, query: String, pag
 mod tests {
     use super::*;
     #[test]
+    fn metadata_cancellation_isolated_and_early_cancel_is_sticky(){
+        let requests=MetadataRequests::default();
+        requests.cancel("early").unwrap();
+        assert!(requests.start("early".into()).is_err());
+        let (one,reg)=requests.start("one".into()).unwrap();
+        let (_two,other)=requests.start("two".into()).unwrap();
+        assert!(requests.start("one".into()).is_err());
+        requests.cancel("one").unwrap();
+        assert!(tauri::async_runtime::block_on(Abortable::new(async{42},reg)).is_err());
+        assert_eq!(tauri::async_runtime::block_on(Abortable::new(async{42},other)).unwrap(),42);
+        drop(one);assert!(requests.start("one".into()).is_err());
+    }
+    #[test]
     fn search_registry_bounds_cancellation_and_early_cancel(){
         let requests=SearchRequests::default();
         requests.cancel("early".into()).unwrap();
@@ -437,6 +494,9 @@ mod tests {
         assert!(requests.start("overflow".into()).is_err());
         drop(leases);
         assert!(requests.start("new".into()).is_ok());
+        for i in 0..=256{requests.cancel(format!("tombstone-{i}")).unwrap();}
+        assert!(requests.start("early".into()).is_err());
+        assert!(requests.start("fresh-after-saturation".into()).is_err());
     }
     #[test]
     fn search_projection_never_exports_private_or_unconfirmed_rows(){

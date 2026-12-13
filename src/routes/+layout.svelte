@@ -1,14 +1,18 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import "../lib/nativeControls.css";
+  import OperationCenter from "#lib/OperationCenter.svelte";
+  import LibraryWorkspace from "#lib/LibraryWorkspace.svelte";
+  import {resumeOrdinaryInstallWatches,stopOrdinaryInstallWatches} from "#lib/ordinaryInstallWatch";
+  import { onMount, untrack, tick } from "svelte";
   import { startCatalogScheduler } from "#lib/sharedCatalogStore";
   import {isPermissionGranted as catalogNotificationPermission,sendNotification as sendCatalogNotification} from "@tauri-apps/plugin-notification";
   import { localSubscriptions } from "#lib/sharedCatalog";
-  import { getSyncConfig, startSyncScheduler } from "#lib/gistSync.svelte";
+  import { getSyncConfig, startSyncScheduler,syncBusy } from "#lib/gistSync.svelte";
   import { syncIdentity } from "#lib/gistSync";
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
   import { listen } from "@tauri-apps/api/event";
-  import { createExternalConsumer, dispatchToLibrary, onExternalReady, type PendingAction } from "#lib/externalActions";
+  import { createLaneExternalConsumer, dispatchToLibrary, onExternalReady, type PendingAction } from "#lib/externalActions";
   import { fly } from "svelte/transition";
   import type { Snippet } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
@@ -17,12 +21,14 @@
   import { exists, mkdir, remove, writeTextFile } from "@tauri-apps/plugin-fs";
   import { appConfigDir, BaseDirectory } from "@tauri-apps/api/path";
   import CommandPalette from "#lib/CommandPalette.svelte";
-  import { registerCommand, executeCommand } from "#lib/commands";
+  import { registerCommand, executeCommand,listCommands } from "#lib/commands";
+  import {hasBlockingModal} from "#lib/modalScope";
   import { listInstalledPlugins, loadUserPlugins } from "#lib/registry";
-  import { hideSnackbar, showSnackbar, snackbar } from "#lib/snackbar.svelte";
+  import { hideSnackbar, showSnackbar, snackbar,setSnackbarInteraction } from "#lib/snackbar.svelte";
   import {
     getActiveThemeName,
     initThemeSystem,
+    activateSafeAppearance,
     chooseThemeImport,
     installThemeCss,
     listInstalledThemes,
@@ -35,44 +41,116 @@
     initKeymap,
     isEditableTarget,
   } from "#lib/keymap";
-  import { getSettings, loadSettings, isSettingsFileValid, isSettingsRestartRequired } from "#lib/settings.svelte";
+  import { getSettings, loadSettings, isSettingsFileValid, isSettingsRestartRequired,drainSettingsWrites } from "#lib/settings.svelte";
+  import {drainLibraryFilters} from "#lib/libraryFilterPersistence";
+  import {guiShutdown,type ExitBlocker} from "#lib/guiShutdown";
+  import {startupReadiness} from "#lib/startupReadiness";
   import { t } from "#lib/i18n";
 
   let { children }: { children: Snippet } = $props();
-  let copied = $state(false);
+  let copiedNotice = $state<number|null>(null);
   let syncReady=$state(false);
+  let closing=$state(false);
+  let exitRequest:string|undefined;
+  function clearExitRequest(resumeWatches=true){
+    const wasClosing=exitRequest!==undefined;
+    if(exitRequest!==undefined)guiShutdown.finish(exitRequest);
+    exitRequest=undefined;closing=false;
+    if(wasClosing&&resumeWatches)resumeOrdinaryInstallWatches();
+  }
+  async function prepareExit(id:string){
+    if(!/^\d+$/.test(id))return;
+    if(exitRequest!==undefined){
+      if(BigInt(id)<=BigInt(exitRequest))return;
+      clearExitRequest();
+    }
+    if(!guiShutdown.begin(id))return;
+    exitRequest=id;closing=true;stopOrdinaryInstallWatches();
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try{
+      await tick();
+      const reason=await Promise.race([
+        guiShutdown.prepare(id,async()=>{await drainLibraryFilters();await drainSettingsWrites();}),
+        new Promise<ExitBlocker>(resolve=>{timer=setTimeout(()=>resolve("timeout"),10000);}),
+      ]);
+      if(exitRequest!==id)return;
+      const approved=await invoke<boolean>("complete_gui_exit",{requestId:id,reason:reason??null});
+      if(!approved&&exitRequest===id)clearExitRequest();
+    }catch(error){
+      if(exitRequest===id){
+        try{await invoke("complete_gui_exit",{requestId:id,reason:"settings"});}catch{/* Native expiry remains fail-closed. */}
+        if(exitRequest===id)clearExitRequest();
+        showSnackbar(String(error),8000,"error");
+      }
+    }finally{if(timer!==undefined)clearTimeout(timer);}
+  }
+  onMount(()=>guiShutdown.register({check:()=>!syncReady||syncBusy()?"busy":undefined}));
   const syncKey=$derived.by(()=>{const config=getSyncConfig();return config?syncIdentity(config):"";});
-  onMount(()=>{void loadSettings().then(()=>{syncReady=true;});});
-  $effect(()=>{if(syncReady&&syncKey&&isSettingsFileValid())return untrack(()=>startSyncScheduler(error=>showSnackbar(String(error),6000,"error")));});
+  onMount(()=>{
+    let disposed=false,timer:ReturnType<typeof setTimeout>|undefined;
+    const stop=startupReadiness.onReady(()=>{
+      timer=setTimeout(()=>{
+        if(!disposed&&isSettingsFileValid()&&!guiShutdown.pending()){
+          void invoke("confirm_self_update_ready").catch(error=>{if(!disposed)showSnackbar(String(error),6000,"error");});
+        }
+      },1500);
+    });
+    void loadSettings().then(async()=>{
+      syncReady=true;await tick();
+      if(!disposed&&isSettingsFileValid())startupReadiness.mark("settings");
+    }).catch(error=>{if(!disposed)showSnackbar(String(error),6000,"error");});
+    return()=>{disposed=true;stop();if(timer!==undefined)clearTimeout(timer);};
+  });
+  onMount(()=>{
+    let disposed=false;
+    void loadSettings().then(()=>{if(!disposed)resumeOrdinaryInstallWatches();}).catch(error=>{if(!disposed)showSnackbar(String(error),6000,"error");});
+    return ()=>{disposed=true;stopOrdinaryInstallWatches();};
+  });
+  $effect(()=>{if(syncReady&&!closing&&syncKey&&isSettingsFileValid())return untrack(()=>startSyncScheduler(error=>showSnackbar(String(error),6000,"error")));});
   const catalogRefreshEnabled=$derived(localSubscriptions(getSettings().plugins.sharedCatalogs).some(row=>!row.paused&&(row.location.kind==="public"||!!row.credentialScope)));
-  $effect(()=>{if(syncReady&&catalogRefreshEnabled&&isSettingsFileValid())return untrack(()=>startCatalogScheduler(error=>showSnackbar(String(error),6000,"error"),async count=>{if(await catalogNotificationPermission())sendCatalogNotification({title:"Updainium catalogs",body:`${count} new catalog entries are available for review.`});}));});
+  $effect(()=>{if(syncReady&&!closing&&catalogRefreshEnabled&&isSettingsFileValid())return untrack(()=>startCatalogScheduler(error=>showSnackbar(String(error),6000,"error"),{allowed:catalogNotificationPermission,send:async count=>{await sendCatalogNotification({title:"Updainium catalogs",body:`${count} new catalog entries are available for review.`});}}));});
 
   async function copyErrorMessage(): Promise<void> {
     try {
-      await navigator.clipboard.writeText(snackbar.message);
-      copied = true;
-      setTimeout(() => {
-        copied = false;
-      }, 2000);
+      const id=snackbar.id,message=snackbar.message;
+      await navigator.clipboard.writeText(message);
+      if(snackbar.id===id)copiedNotice=id;
+      setTimeout(()=>{if(copiedNotice===id)copiedNotice=null;},2000);
     } catch (error) { showSnackbar(t("errors.couldNotCopyError",{error:String(error)}),6000,"error"); }
   }
 
   onMount(() => {
-    void initThemeSystem().catch(error=>showSnackbar(String(error),6000,"error"));
+    let disposed=false,stop:(()=>void)|undefined;
+    void (async()=>{
+      try{
+        const unlisten=await listen("safe-appearance-enabled",()=>{
+          activateSafeAppearance();showSnackbar(t("themes.safeAppearanceActive"),10000);
+        });
+        if(disposed){unlisten();return;}
+        stop=unlisten;
+        await initThemeSystem();
+        if(await invoke<boolean>("safe_appearance_enabled")){activateSafeAppearance();showSnackbar(t("themes.safeAppearanceActive"),10000);}
+        if(!disposed)startupReadiness.mark("appearance");
+      }catch(error){activateSafeAppearance();if(!disposed){showSnackbar(String(error),6000,"error");startupReadiness.mark("appearance");}}
+    })();
+    return()=>{disposed=true;stop?.();};
   });
 
   onMount(() => {
     let disposed = false;
     const unlisteners: (() => void)[] = [];
-    const consumer = createExternalConsumer({
-      peek: () => invoke<PendingAction | null>("peek_pending_deep_link"),
+    const consumer = createLaneExternalConsumer({
+      peek: lane => invoke<PendingAction | null>("peek_pending_deep_link",{lane}),
+      dispatchControl:async action=>!guiShutdown.pending()?dispatchToLibrary(action):false,
       ack: (deliveryId) => invoke<void>("ack_pending_deep_link", { deliveryId }),
       dispatch: async (action) => {
+        if(guiShutdown.pending())return false;
         if(action.kind==="catalog"||action.kind==="subscribe-catalog"){
           const query=new URLSearchParams({url:action.payload??"",intent:action.kind});
           await goto("/catalogs?"+query.toString());
           return page.url.pathname==="/catalogs"&&page.url.searchParams.get("url")===action.payload;
         }
+        if(action.kind==="refresh"&&action.fromTray&&!action.payload)return dispatchToLibrary(action);
         if (page.url.pathname === "/settings" && action.kind === "settings") return true;
         if (page.url.pathname !== "/") await goto("/");
         return dispatchToLibrary(action);
@@ -86,12 +164,21 @@
     void Promise.all([
       register(listen("deep-link://action", () => { void consumer.wake(); })),
       register(listen("external-command-error", () => showSnackbar(t("external.rejected"), 6000, "error"))),
+      register(listen<string>("shutdown-request",({payload})=>{void prepareExit(payload);})),
+      register(listen<{reason:string;requestId:string|null}>("shutdown-blocked", ({payload}) => {
+        if(payload.requestId!==null&&payload.requestId!==exitRequest)return;
+        if(payload.requestId!==null)clearExitRequest();
+        const reason=payload.reason;
+        showSnackbar(t("shutdown."+([ "transfer","native","startup","settings","frontend","draft","timeout","selfUpdate" ].includes(reason)?reason:"settings")), 8000, "error");
+        void consumer.wake();
+      })),
     ]).then(() => { if (!disposed) void consumer.wake(); });
     const window = getCurrentWindow();
     void register(window.onFocusChanged(({ payload }) => { if (payload) void consumer.wake(); }));
     return () => {
       disposed = true;
       consumer.stop();
+      clearExitRequest(false);
       unregister();
       unlisteners.forEach((stop) => stop());
     };
@@ -111,15 +198,17 @@
 
   onMount(() => {
     function onWindowKeydown(event: KeyboardEvent): void {
-      if (event.defaultPrevented||event.repeat||event.isComposing||isEditableTarget(event.target)||document.querySelector("dialog[open], .mdc-dialog--open")) return;
+      if (guiShutdown.pending()||event.defaultPrevented||event.repeat||event.isComposing||isEditableTarget(event.target)||hasBlockingModal()) return;
       const command = findCommandForKeymap(getActiveKeymap(), eventToCombo(event));
-      if (!command) return;
+      const reviewed=command?listCommands().find(item=>item.id===command):undefined;
+      if (!reviewed) return;
       event.preventDefault();
-      void executeCommand(command).catch(error=>showSnackbar(String(error),6000,"error"));
+      void executeCommand(reviewed.id,reviewed).catch(error=>showSnackbar(String(error),6000,"error"));
     }
     window.addEventListener("keydown", onWindowKeydown);
-    void initKeymap();
-    return () => window.removeEventListener("keydown", onWindowKeydown);
+    let disposed=false;
+    void initKeymap().then(()=>{if(!disposed)startupReadiness.mark("keymap");}).catch(error=>{if(!disposed)showSnackbar(String(error),6000,"error");});
+    return () => {disposed=true;window.removeEventListener("keydown", onWindowKeydown);};
   });
 
   onMount(() => {
@@ -259,7 +348,7 @@
     if (!(await confirmDialog(t("plugins.uninstallConfirm", { name })))) return;
 
     await remove(`plugins/${name}`, { baseDir: BaseDirectory.AppConfig });
-    await loadUserPlugins();
+    await loadUserPlugins(true);
     showSnackbar(t("plugins.uninstalled", { name }));
   }
 
@@ -267,7 +356,7 @@
     if (!(await confirmDialog(t("plugins.trustLocalCode")))) return;
     const name = await invoke<string | null>("plugin_install_local");
     if (!name) return;
-    await loadUserPlugins();
+    await loadUserPlugins(true);
     showSnackbar(t("plugins.installedLocal", { name }));
   }
 
@@ -340,9 +429,11 @@
   }
 </script>
 
-<div class="workspace-shell">
+{#if closing}<div class="shutdown-status" role="status">{t("shutdown.preparing")}</div>{/if}
+<div class="workspace-shell" inert={closing}>
+<OperationCenter />
 {#if isSettingsRestartRequired()}<div class="catalog-blocked" role="alert">{t("settings.restartRequired")}</div>{/if}
-<div class="workspace-content">{@render children()}</div>
+<div class="workspace-content"><LibraryWorkspace visible={page.url.pathname==="/"}/>{@render children()}</div>
 </div>
 <svelte:window
   onmouseover={onTooltipEnter}
@@ -362,7 +453,7 @@
     style="left: {tooltip.x}px; top: {tooltip.y}px;"
   >{tooltip.text}</div>
 {/if}
-<CommandPalette />
+{#if !closing}<CommandPalette />{/if}
 {#if snackbar.open}
   <div
     class="snackbar"
@@ -370,12 +461,16 @@
     role={snackbar.kind === "error" ? "alert" : "status"}
     aria-live={snackbar.kind === "error" ? "assertive" : "polite"}
     aria-atomic="true"
+    onpointerenter={()=>setSnackbarInteraction("hover",true)}
+    onpointerleave={()=>setSnackbarInteraction("hover",false)}
+    onfocusin={()=>setSnackbarInteraction("focus",true)}
+    onfocusout={event=>{if(!(event.relatedTarget instanceof Node)||!event.currentTarget.contains(event.relatedTarget))setSnackbarInteraction("focus",false);}}
     transition:fly={{ y: 16, duration: 200 }}
   >
-    <span class="snackbar-label">{snackbar.message}</span>
+    <span class="snackbar-label">{snackbar.message}{#if snackbar.pendingErrors||snackbar.overflow}<small> (+{snackbar.pendingErrors+snackbar.overflow})</small>{/if}</span>
     {#if snackbar.kind === "error"}
       <button class="snackbar-action" type="button" onclick={copyErrorMessage}>
-        {copied ? t("actions.copied") : t("actions.copy")}
+        {copiedNotice===snackbar.id ? t("actions.copied") : t("actions.copy")}
       </button>
     {/if}
     <button class="snackbar-action" type="button" onclick={hideSnackbar}>{t("actions.dismiss")}</button>
@@ -383,13 +478,14 @@
 {/if}
 
 <style>
+  .shutdown-status{position:fixed;inset:auto 16px 16px;z-index:10000;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);text-align:center}
   .workspace-shell{height:100dvh;display:flex;flex-direction:column;overflow:hidden}.workspace-content{flex:1;min-height:0;min-width:0;overflow:auto;--workspace-height:100%}
   .catalog-blocked { flex:none;max-height:30dvh;overflow:auto;padding: 12px 20px; background: var(--surface); color: var(--text); border-bottom: 1px solid var(--border); font-weight: 600; }
-  :global(:root) { color-scheme:light; --page:#fff8ff; --surface:#f7f0f8; --surface-raised:#fffaff; --surface-muted:#eee7f0; --text:#24212a; --muted:#56515d; --subtle:#817b87; --border:#e9e0ec; --accent:#705394; --accent-strong:#60427f; }
+  :global(:root) { color-scheme:light; --base-page:#fff8ff; --page:var(--base-page); --base-surface:#f7f0f8; --surface:var(--base-surface); --base-surface-raised:#fffaff; --surface-raised:var(--base-surface-raised); --base-surface-muted:#eee7f0; --surface-muted:var(--base-surface-muted); --base-text:#24212a; --text:var(--base-text); --base-muted:#56515d; --muted:var(--base-muted); --base-subtle:#625b69; --subtle:var(--base-subtle); --base-border:#e9e0ec; --border:var(--base-border); --base-accent:#705394; --accent:var(--base-accent); --base-accent-strong:#60427f; --accent-strong:var(--base-accent-strong); --base-on-accent:#ffffff; --on-accent:var(--base-on-accent); --base-danger:#a12e31; --danger:var(--base-danger); }
   :global(body) { margin:0; background:var(--page); color:var(--text); font:14px/1.45 "Roboto","Segoe UI",sans-serif; }
   :global(*) { box-sizing:border-box; }
   @media (prefers-color-scheme: dark) {
-    :global(:root) { color-scheme:dark; --page:#151217; --surface:#201d23; --surface-raised:#252128; --surface-muted:#302b34; --text:#f0eaf3; --muted:#c4bbc9; --subtle:#a29aa8; --border:#39333d; --accent:#d2b7ff; --accent-strong:#c5a6fb; }
+    :global(:root) { color-scheme:dark; --base-page:#151217; --page:var(--base-page); --base-surface:#201d23; --surface:var(--base-surface); --base-surface-raised:#252128; --surface-raised:var(--base-surface-raised); --base-surface-muted:#302b34; --surface-muted:var(--base-surface-muted); --base-text:#f0eaf3; --text:var(--base-text); --base-muted:#c4bbc9; --muted:var(--base-muted); --base-subtle:#a29aa8; --subtle:var(--base-subtle); --base-border:#39333d; --border:var(--base-border); --base-accent:#d2b7ff; --accent:var(--base-accent); --base-accent-strong:#c5a6fb; --accent-strong:var(--base-accent-strong); --base-on-accent:#241832; --on-accent:var(--base-on-accent); --base-danger:#ff9494; --danger:var(--base-danger); }
   }
   .app-tooltip {
     position: fixed;

@@ -104,3 +104,30 @@ test("diff includes effective nested collection memberships without treating reo
  const reordered=diffCatalog(next,parseCatalog(JSON.stringify(raw)));
  assert.deepEqual(reordered.changed,[]);assert.equal(reordered.metadata,true);
 });
+
+test("private feed provenance is independent of explicitly reviewed release authentication",()=>{
+  const raw=fixture();
+  raw.apps[0].variants[0].auth="public";
+  raw.apps[1].variants[0]={id:"win",platform:"windows",arch:"x86_64",provider:"gitlab",auth:"private",url:"https://git.example.com/group/subgroup/private-app"};
+  const parsed=parseCatalog(JSON.stringify(raw));
+  let n=0;
+  const [publicApp,privateApp]=selectedSources(parsed,new Set(["editor/win","network/win"]),"windows","x86_64",[],()=>String(++n),true);
+  assert.equal(publicApp.privateProvider,undefined);assert.equal(publicApp.privateCatalogOrigin,true);
+  assert.equal(privateApp.privateProvider,"gitlab");assert.equal(privateApp.privateCatalogOrigin,true);
+  assert.equal(privateApp.url,"https://git.example.com/group/subgroup/private-app");
+  assert.deepEqual(publicExport([publicApp,privateApp],"Public",()=>String(++n)).apps,[]);
+  const [legacy]=selectedSources(catalog(),new Set(["editor/win"]),"windows","x86_64",[],()=>String(++n),true);
+  assert.equal(legacy.privateProvider,"github");assert.equal(legacy.privateCatalogOrigin,true);
+  const [publicLegacy]=selectedSources(catalog(),new Set(["editor/win"]),"windows","x86_64",[],()=>String(++n));
+  assert.equal(publicLegacy.privateProvider,undefined);assert.equal(publicLegacy.privateCatalogOrigin,undefined);
+  raw.apps[1].variants[0].url="https://git.example.com/group/private?token=secret";
+  assert.throws(()=>parseCatalog(JSON.stringify(raw)));
+});
+
+test("selected aliases cannot silently choose conflicting release credential modes",()=>{
+ const raw=fixture();
+ raw.apps[0].variants[0].auth="public";
+ raw.apps[1].variants[0]={...raw.apps[0].variants[0],auth:"private"};
+ const c=parseCatalog(JSON.stringify(raw));let id=0;
+ assert.throws(()=>selectedSources(c,new Set(["editor/win","network/win"]),"windows","x86_64",[],()=>String(++id),true),/disagree on authentication/);
+});

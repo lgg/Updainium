@@ -118,6 +118,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
        !Number.isSafeInteger(progress.received)||progress.received<0||
        progress.total!==null&&(!Number.isSafeInteger(progress.total)||progress.total<progress.received))return;
     setState(id,{received:progress.received,total:progress.total});
+    notifyObserver(dependencies.onProgress,{...progress,downloadId:id});
     return id;
   }
 

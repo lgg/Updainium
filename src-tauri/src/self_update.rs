@@ -57,6 +57,28 @@ mod windows {
         if !supported_repository(repo){return Err("The distribution does not match this build.".into());}
         Ok(repo.to_owned())
     }
+    fn require_release_identity(path:&Path,version:[u32;3],arch:&str)->Result<(),String>{
+        use std::io::{Seek,SeekFrom};
+        let identity:serde_json::Value=bounded_json(&path.join("updainium.portable"),4096)?;
+        let expected=format!("{}.{}.{}",version[0],version[1],version[2]);
+        if identity["version"].as_str()!=Some(expected.as_str())||identity["architecture"].as_str()!=Some(arch){
+            return Err("Release distribution version or architecture is missing or differs from the reviewed asset.".into());
+        }
+        let machine=match arch{"x64"=>0x8664,"arm64"=>0xaa64,_=>return Err("Unsupported portable architecture.".into())};
+        for name in ["updainium.exe","updainium-cli.exe"]{
+            let mut file=open_package(&path.join(name))?;
+            let mut header=[0u8;64];file.read_exact(&mut header).map_err(err)?;
+            if &header[..2]!=b"MZ"{return Err("Invalid portable PE header.".into());}
+            let offset=u32::from_le_bytes(header[60..64].try_into().unwrap()) as u64;
+            if !(64..=1024*1024).contains(&offset)||offset+26>file.metadata().map_err(err)?.len(){return Err("Invalid portable PE offset.".into());}
+            file.seek(SeekFrom::Start(offset)).map_err(err)?;
+            let mut pe=[0u8;26];file.read_exact(&mut pe).map_err(err)?;
+            if &pe[..4]!=b"PE\0\0"||u16::from_le_bytes([pe[4],pe[5]])!=machine||u16::from_le_bytes([pe[24],pe[25]])!=0x20b{
+                return Err("Portable binary architecture differs from the reviewed release.".into());
+            }
+        }
+        Ok(())
+    }
     fn hashes(path:&Path)->Result<[String;3],String>{
         let mut result=Vec::new();
         for name in FILES{result.push(package_digest(&path.join(name))?);}
@@ -105,7 +127,7 @@ mod windows {
     fn load_plan(txn:&Path)->Result<Plan,String>{
         checked_dir(txn)?;
         let plan:Plan=bounded_json(&txn.join("plan.json"),8192)?;
-        if !matches!(plan.schema,1|2)||plan.parent_pid==0||plan.schema==2&&!plan.parent_created.is_some_and(|v|v>0)||!supported_repository(&plan.repository){return Err("Unknown self-update journal identity.".into());}
+        if !matches!(plan.schema,1|2|3|4)||plan.parent_pid==0||plan.schema>=2&&!plan.parent_created.is_some_and(|v|v>0)||!supported_repository(&plan.repository){return Err("Unknown self-update journal identity.".into());}
         if exact_package(&txn.join("old"),&plan.repository)?!=plan.old||exact_package(&txn.join("new"),&plan.repository)?!=plan.new{return Err("Self-update staged files do not match the journal.".into());}
         Ok(plan)
     }
@@ -160,6 +182,77 @@ mod windows {
         fs::rename(txn,&retired).map_err(err)?;
         Ok(retired)
     }
+    #[derive(Serialize,Deserialize,PartialEq,Eq)]
+    #[serde(deny_unknown_fields)]
+    struct Ready{schema:u8,plan_revision:String,pid:u32,created:u64}
+    fn plan_revision(plan:&Plan)->Result<String,String>{
+        Ok(crate::external_store::content_revision(&serde_json::to_string(plan).map_err(err)?))
+    }
+    fn read_evidence(txn:&Path,plan:&Plan,name:&str)->Result<Option<Ready>,String>{
+        let path=txn.join(name);
+        match fs::symlink_metadata(&path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),Ok(_)=>(),Err(e)=>return Err(err(e))}
+        let ready:Ready=bounded_json(&path,4096)?;
+        if ready.schema!=1||ready.pid==0||ready.created==0||ready.plan_revision!=plan_revision(plan)?{return Err("Self-update readiness evidence does not match the transaction.".into());}
+        Ok(Some(ready))
+    }
+    fn readiness(txn:&Path,plan:&Plan)->Result<Option<Ready>,String>{
+        read_evidence(txn,plan,"ready.json")
+    }
+    fn confirmation(txn:&Path,plan:&Plan)->Result<Option<Ready>,String>{
+        if plan.schema<3{return readiness(txn,plan);}
+        let Some(confirmed)=read_evidence(txn,plan,"confirmed.json")? else{return Ok(None);};
+        if readiness(txn,plan)?.as_ref()!=Some(&confirmed){return Err("Self-update confirmation does not match the GUI readiness receipt.".into());}
+        Ok(Some(confirmed))
+    }
+    fn publish_evidence(txn:&Path,name:&str,evidence:&Ready,replace:bool)->Result<(),String>{
+        checked_dir(txn)?;
+        let destination=txn.join(name);
+        if replace{regular(&destination)?;}
+        let stage=txn.join(format!("{name}-{}-{}.pending",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(err)?.as_nanos()));
+        let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&stage).map_err(err)?;
+        file.write_all(&serde_json::to_vec(evidence).map_err(err)?).map_err(err)?;
+        file.sync_all().map_err(err)?;drop(file);
+        let from=wide(&stage);let to=wide(&destination);
+        let flags=MOVEFILE_WRITE_THROUGH|if replace{MOVEFILE_REPLACE_EXISTING}else{0};
+        if unsafe{MoveFileExW(from.as_ptr(),to.as_ptr(),flags)}==0{return Err(format!("Cannot publish self-update readiness: {}",std::io::Error::last_os_error()));}
+        Ok(())
+    }
+    fn copy_durable_package_file(source:&Path,destination:&Path)->Result<(),String>{
+        let mut input=open_package(source)?;
+        let mut output=fs::OpenOptions::new().write(true).create_new(true).open(destination).map_err(err)?;
+        std::io::copy(&mut input,&mut output).map_err(err)?;
+        output.sync_all().map_err(err)?;
+        Ok(())
+    }
+    pub(super) fn acknowledge_ready(config:&Path)->Result<(),String>{
+        let exe=std::env::current_exe().map_err(err)?;
+        let root=exe.parent().ok_or("Missing application directory.")?;
+        let txn=root.join(TXN);
+        if !txn.exists(){return Ok(());}
+        let _guard=lock_wait(&txn)?;
+        let plan=load_plan(&txn)?;
+        if hashes(root)?!=plan.new{return Ok(());}
+        if !authorized(&txn,&plan)?{return Err("Replacement package lacks approved exit evidence.".into());}
+        if fs::canonicalize(config).map_err(err)?!=fs::canonicalize(root.join("app-data")).map_err(err)?{return Err("Self-update settings location differs from the running package.".into());}
+        let raw=crate::external_store::read_settings(config)?.ok_or("Self-update settings are missing.")?;
+        let settings:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Self-update settings cannot be read.")?;
+        if settings["version"]!=1||!settings["sources"].is_array(){return Err("Self-update settings schema is not readable.".into());}
+        if confirmation(&txn,&plan)?.is_some(){return Ok(());}
+        let ready=Ready{schema:1,plan_revision:plan_revision(&plan)?,pid:std::process::id(),created:creation_time(unsafe{GetCurrentProcess()})?};
+        let previous=readiness(&txn,&plan)?;
+        if previous.as_ref()==Some(&ready){return Ok(());}
+        if let Some(old)=previous{
+            // A second, independently initialized GUI can resolve an interrupted
+            // helper only after the previous exact process is proven exited.
+            let observed=Plan{schema:2,repository:plan.repository.clone(),parent_pid:old.pid,parent_created:Some(old.created),old:plan.old.clone(),new:plan.new.clone()};
+            if !process_exited(&observed,0)?{return Err("Another replacement GUI still owns the readiness receipt.".into());}
+            publish_evidence(&txn,"ready.json",&ready,true)?;
+            if plan.schema>=3{publish_evidence(&txn,"confirmed.json",&ready,false)?;}
+        }else{
+            publish_evidence(&txn,"ready.json",&ready,false)?;
+        }
+        Ok(())
+    }
     fn clean_completed(txn:&Path,plan:&Plan)->Result<(),String>{
         // The helper may still hold its own executable open. Do not disturb a
         // live transaction or delete an unknown file, even inside this workspace.
@@ -170,7 +263,10 @@ mod windows {
             if fs::remove_file(&helper).is_err(){return Ok(());}
         }
         let retired=retire(txn,"completed")?;
-        let known=["old","new","lock","plan.json"];
+        let mut known=vec!["old","new","lock","plan.json"];
+        if readiness(&retired,plan)?.is_some(){known.push("ready.json");}
+        if plan.schema>=3&&confirmation(&retired,plan)?.is_some(){known.push("confirmed.json");}
+        if plan.schema>=4&&authorized(&retired,plan)?{known.push("authorized.json");}
         let entries=fs::read_dir(&retired).map_err(err)?.take(known.len()+1).collect::<Result<Vec<_>,_>>().map_err(err)?;
         if entries.len()!=known.len()||entries.iter().any(|entry|!known.contains(&entry.file_name().to_string_lossy().as_ref())){
             // Unknown entries and interrupted replacement copies stay in the
@@ -193,7 +289,7 @@ mod windows {
             }
             fs::remove_dir(folder).map_err(err)?;
         }
-        for name in ["plan.json","lock"]{let file=retired.join(name);regular(&file)?;fs::remove_file(file).map_err(err)?;}
+        for name in known.iter().copied().filter(|name|*name!="old"&&*name!="new"){let file=retired.join(name);regular(&file)?;fs::remove_file(file).map_err(err)?;}
         fs::remove_dir(retired).map_err(err)
     }
     fn catalog_lease(root:&Path)->Result<crate::external_store::CatalogLease,String>{
@@ -217,41 +313,104 @@ mod windows {
         let plan=load_plan(&txn)?;
         if !process_exited(&plan,0)?{return Err("A portable self-update is pending. Close the original Updainium window and tray before reopening.".into());}
         let _catalog=catalog_lease(root)?;
+        if plan.schema>=4&&!authorized(&txn,&plan)?&&hashes(root)?!=plan.old{
+            return Err("An unapproved self-update transaction changed package files. Recovery evidence was preserved.".into());
+        }
         recover(root,&txn,&plan)?;
+        let pending_readiness=hashes(root)?==plan.new&&confirmation(&txn,&plan)?.is_none();
         drop(guard);
+        if pending_readiness{return Ok(());}
         clean_completed(&txn,&plan)
     }
-    pub fn prepare(root:&Path,archive:&Path,digest:&str,repo:&str)->Result<(),String>{
+    // The verified executable and transaction lock stay owned until the
+    // exact GUI exit request is approved or rejected.
+    pub(crate) struct PreparedExit{txn:std::path::PathBuf,plan:Plan,_guard:fs::File,_helper:fs::File}
+    impl PreparedExit{
+        pub(crate) fn launch(self)->Result<(),String>{
+            let receipt=Ready{schema:1,plan_revision:plan_revision(&self.plan)?,pid:self.plan.parent_pid,created:self.plan.parent_created.ok_or("Missing parent identity.")?};
+            publish_evidence(&self.txn,"authorized.json",&receipt,false)?;
+            match Command::new(self.txn.join("helper.exe")).arg("--internal-self-update").creation_flags(0x08000000).spawn(){
+                Ok(_)=>Ok(()),
+                Err(error)=>{
+                    let path=self.txn.join("authorized.json");
+                    if read_evidence(&self.txn,&self.plan,"authorized.json")?.as_ref()==Some(&receipt){
+                        regular(&path)?;
+                        fs::remove_file(path).map_err(err)?;
+                    }
+                    Err(err(error))
+                }
+            }
+        }
+    }
+    fn authorized(txn:&Path,plan:&Plan)->Result<bool,String>{
+        if plan.schema<4{return Ok(true);}
+        Ok(read_evidence(txn,plan,"authorized.json")?.is_some_and(|receipt|receipt.pid==plan.parent_pid&&Some(receipt.created)==plan.parent_created))
+    }
+    pub fn prepare(root:&Path,archive:&Path,digest:&str,repo:&str,version:[u32;3],arch:&str)->Result<PreparedExit,String>{
         checked_dir(root)?;
         if !marker(&root.join("updainium.portable"))?.eq_ignore_ascii_case(repo){return Err("Wrong running distribution.".into());}
         let txn=root.join(TXN);
+        if txn.exists(){
+            let guard=lock_wait(&txn)?;
+            let plan=load_plan(&txn)?;
+            let actual=hashes(root)?;
+            if plan.schema==4&&actual==plan.old&&plan.parent_pid==std::process::id()&&plan.parent_created==Some(creation_time(unsafe{GetCurrentProcess()})?)&&!authorized(&txn,&plan)?{
+                // A vetoed preparation never launched a helper. Preserve the
+                // previous staged files and allow a fresh explicit review.
+                drop(guard);retire(&txn,"unapproved")?;
+            }else{
+                if actual!=plan.new||confirmation(&txn,&plan)?.is_none(){return Err("Previous self-update has not established GUI readiness; verified recovery files remain available.".into());}
+                drop(guard);clean_completed(&txn,&plan)?;
+            }
+        }
         fs::create_dir(&txn).map_err(|e|format!("Cannot create self-update transaction; recover any previous update first: {e}"))?;
         let result=(||{
             let guard=lock(&txn)?;
             let old=txn.join("old");let new=txn.join("new");
             fs::create_dir(&old).map_err(err)?;fs::create_dir(&new).map_err(err)?;
             let current=hashes(root)?;
-            for name in FILES{fs::copy(root.join(name),old.join(name)).map_err(err)?;}
+            for name in FILES{copy_durable_package_file(&root.join(name),&old.join(name))?;}
             let old_hash=exact_package(&old,repo)?;
             if old_hash!=current{return Err("The running package changed during staging.".into());}
             crate::archive::extract_verified(archive,&new,digest).map_err(err)?;
             let new_hash=exact_package(&new,repo)?;
+            require_release_identity(&new,version,arch)?;
             for name in ["updainium.exe","updainium-cli.exe"]{crate::signature::require_not_invalid(&new.join(name))?;}
             if exact_package(&new,repo)?!=new_hash{return Err("Staged self-update package changed during signature inspection.".into());}
             if old_hash[2]==new_hash[2]{return Err("The release does not replace the current GUI binary.".into());}
-            let plan=Plan{schema:2,repository:repo.to_owned(),parent_pid:std::process::id(),parent_created:Some(creation_time(unsafe{GetCurrentProcess()})?),old:old_hash,new:new_hash};
+            let plan=Plan{schema:4,repository:repo.to_owned(),parent_pid:std::process::id(),parent_created:Some(creation_time(unsafe{GetCurrentProcess()})?),old:old_hash,new:new_hash};
             let mut journal=fs::OpenOptions::new().write(true).create_new(true).open(txn.join("plan.pending")).map_err(err)?;
             journal.write_all(&serde_json::to_vec(&plan).map_err(err)?).map_err(err)?;journal.sync_all().map_err(err)?;drop(journal);
-            fs::rename(txn.join("plan.pending"),txn.join("plan.json")).map_err(err)?;
+            let from=wide(&txn.join("plan.pending"));let to=wide(&txn.join("plan.json"));
+            if unsafe{MoveFileExW(from.as_ptr(),to.as_ptr(),MOVEFILE_WRITE_THROUGH)}==0{return Err(err(std::io::Error::last_os_error()));}
             let helper=txn.join("helper.exe");
-            fs::copy(root.join("updainium.exe"),&helper).map_err(err)?;
+            copy_durable_package_file(&root.join("updainium.exe"),&helper)?;
+            let helper_handle=open_package(&helper)?;
             if package_digest(&helper)?!=plan.old[2]{return Err("Self-update helper verification failed.".into());}
-            Command::new(&helper).arg("--internal-self-update").creation_flags(0x08000000).spawn().map_err(err)?;
-            drop(guard);
-            Ok(())
+            Ok(PreparedExit{txn:txn.clone(),plan,_guard:guard,_helper:helper_handle})
         })();
         // An incomplete staging directory is preserved for startup reconciliation.
         result
+    }
+    fn restore_previous_files(root:&Path,txn:&Path,plan:&Plan)->Result<(),String>{
+        if hashes(root)?!=plan.new||hashes(&txn.join("old"))?!=plan.old{return Err("Package files changed; automatic rollback is unsafe.".into());}
+        // As with forward replacement, the GUI is always the last commit marker.
+        for (index,name) in FILES.iter().enumerate(){replace_file(&txn.join("old").join(name),&root.join(name),txn,name,&plan.old[index],&plan.new[index])?;}
+        if hashes(root)?!=plan.old{return Err("Previous package could not be verified after rollback.".into());}
+        Ok(())
+    }
+    fn rollback_failed_start(root:&Path,txn:&Path,plan:&Plan,settings_before:&Option<String>)->Result<(),String>{
+        let _guard=lock_wait(txn)?;
+        let _catalog=catalog_lease(root)?;
+        if load_plan(txn)?!=*plan||confirmation(txn,plan)?.is_some(){return Err("The update transaction changed or another GUI confirmed readiness.".into());}
+        if &crate::external_store::read_settings(&root.join("app-data"))?!=settings_before{return Err("Settings changed after replacement; automatic rollback would be unsafe.".into());}
+        restore_previous_files(root,txn,plan)
+    }
+    fn failed_start_message(root:&Path,txn:&Path,plan:&Plan,settings_before:&Option<String>,reason:String)->String{
+        match rollback_failed_start(root,txn,plan,settings_before){
+            Ok(())=>format!("{reason} The verified previous package was restored. Open Updainium again; app-data was not modified."),
+            Err(error)=>format!("{reason} Automatic rollback was not completed: {error}. Verified recovery files remain available in .updainium-self-update; close Updainium before recovery."),
+        }
     }
     pub fn helper()->Result<(),String>{
         let exe=std::env::current_exe().map_err(err)?;
@@ -261,8 +420,10 @@ mod windows {
         let guard=lock_wait(txn)?;
         let plan=load_plan(txn)?;
         if package_digest(&exe)?!=plan.old[2]{return Err("Invalid self-update helper identity.".into());}
+        if !authorized(txn,&plan)?{return Err("Self-update was not authorized by a completed GUI shutdown request. No package files were replaced.".into());}
         if !process_exited(&plan,120_000)?{return Err("The original GUI or tray did not exit. No package files were replaced.".into());}
         let catalog=catalog_lease(root)?;
+        let settings_before=crate::external_store::read_settings(&root.join("app-data"))?;
         if hashes(root)?!=plan.old{return Err("The original package changed after staging; no files were replaced.".into());}
         let result: Result<(), String> = (||{
             for (index,name) in FILES.iter().enumerate(){replace_file(&txn.join("new").join(name),&root.join(name),txn,name,&plan.new[index],&plan.old[index])?;}
@@ -274,8 +435,37 @@ mod windows {
             return Err(format!("Self-update stopped; the matching package was recovered: {error}"));
         }
         drop(catalog);drop(guard);
-        Command::new(root.join("updainium.exe")).current_dir(root).spawn().map_err(err)?;
-        Ok(())
+        let mut child=match Command::new(root.join("updainium.exe")).current_dir(root).spawn(){
+            Ok(child)=>child,
+            Err(error)=>return Err(failed_start_message(root,txn,&plan,&settings_before,format!("The replacement GUI could not be started: {error}."))),
+        };
+        match await_replacement(txn,&plan,&mut child,Duration::from_secs(90)){
+            Ok(())=>Ok(()),
+            Err(reason) if child.try_wait().is_ok_and(|status|status.is_some())=>Err(failed_start_message(root,txn,&plan,&settings_before,reason)),
+            Err(reason)=>Err(reason),
+        }
+    }
+    fn await_replacement(txn:&Path,plan:&Plan,child:&mut std::process::Child,timeout:Duration)->Result<(),String>{
+        let started=Instant::now();
+        let created=creation_time(child.as_raw_handle() as HANDLE)?;
+        let mut observed_at:Option<Instant>=None;
+        loop{
+            if child.try_wait().map_err(err)?.is_some(){return Err("The replacement GUI exited before readiness. Verified old and new packages were retained in .updainium-self-update; close Updainium before manual recovery.".into());}
+            if started.elapsed()>=timeout{return Err("Replacement GUI readiness was not confirmed. No process was terminated; verified recovery packages were retained in .updainium-self-update.".into());}
+            if let Some(ready)=readiness(txn,plan)?.filter(|r|r.pid==child.id()&&r.created==created){
+                if plan.schema<3{return Ok(());}
+                let since=*observed_at.get_or_insert_with(Instant::now);
+                if since.elapsed()>=Duration::from_secs(2){
+                    let _guard=lock_wait(txn)?;
+                    let saved:Plan=bounded_json(&txn.join("plan.json"),8192)?;
+                    if &saved!=plan||readiness(txn,plan)?.as_ref()!=Some(&ready){return Err("The replacement readiness receipt changed.".into());}
+                    if child.try_wait().map_err(err)?.is_some()||started.elapsed()>=timeout{return Err("The replacement GUI did not remain ready.".into());}
+                    if confirmation(txn,plan)?.is_none(){publish_evidence(txn,"confirmed.json",&ready,false)?;}
+                    return Ok(());
+                }
+            }else{observed_at=None;}
+            std::thread::sleep(Duration::from_millis(250));
+        }
     }
     pub fn show_error(message:&str){
         let text:Vec<u16>=message.encode_utf16().chain(Some(0)).collect();
@@ -292,6 +482,119 @@ mod windows {
             assert!(!process_exited(&plan,0).unwrap());
             plan.parent_created=Some(created.saturating_add(1));assert!(process_exited(&plan,0).unwrap());
             plan.schema=1;plan.parent_created=None;assert!(!process_exited(&plan,0).unwrap());
+        }
+        #[test]
+        fn schema_four_requires_exact_parent_authorization(){
+            let root=std::env::temp_dir().join(format!("updainium-authorize-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            fs::create_dir(&root).unwrap();
+            let plan=Plan{schema:4,repository:String::new(),parent_pid:12,parent_created:Some(34),old:Default::default(),new:Default::default()};
+            assert!(!authorized(&root,&plan).unwrap());
+            let mut receipt=Ready{schema:1,plan_revision:plan_revision(&plan).unwrap(),pid:13,created:34};
+            publish_evidence(&root,"authorized.json",&receipt,false).unwrap();
+            assert!(!authorized(&root,&plan).unwrap());
+            receipt.pid=12;receipt.created=35;
+            publish_evidence(&root,"authorized.json",&receipt,true).unwrap();
+            assert!(!authorized(&root,&plan).unwrap());
+            receipt.created=34;
+            publish_evidence(&root,"authorized.json",&receipt,true).unwrap();
+            assert!(authorized(&root,&plan).unwrap());
+            fs::remove_dir_all(root).unwrap();
+        }
+        #[test]
+        fn schema_three_requires_matching_confirmed_receipt(){
+            let root=std::env::temp_dir().join(format!("updainium-confirmation-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            fs::create_dir(&root).unwrap();
+            let plan=Plan{schema:3,repository:String::new(),parent_pid:1,parent_created:Some(1),old:Default::default(),new:Default::default()};
+            let ready=Ready{schema:1,plan_revision:plan_revision(&plan).unwrap(),pid:2,created:3};
+            fs::write(root.join("ready.json"),serde_json::to_vec(&ready).unwrap()).unwrap();
+            assert!(readiness(&root,&plan).unwrap().is_some());
+            assert!(confirmation(&root,&plan).unwrap().is_none());
+            let wrong=Ready{schema:1,plan_revision:plan_revision(&plan).unwrap(),pid:4,created:3};
+            fs::write(root.join("confirmed.json"),serde_json::to_vec(&wrong).unwrap()).unwrap();
+            assert!(confirmation(&root,&plan).is_err());
+            fs::write(root.join("confirmed.json"),serde_json::to_vec(&ready).unwrap()).unwrap();
+            assert!(confirmation(&root,&plan).unwrap().as_ref()==Some(&ready));
+            fs::remove_dir_all(root).unwrap();
+        }
+        #[test]
+        fn replacement_exit_without_readiness_retains_transaction(){
+            let root=std::env::temp_dir().join(format!("updainium-readiness-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            fs::create_dir(&root).unwrap();
+            fs::write(root.join("old-package"),b"recovery").unwrap();
+            let plan=Plan{schema:2,repository:String::new(),parent_pid:std::process::id(),parent_created:None,old:Default::default(),new:Default::default()};
+            let system=std::env::var_os("SystemRoot").expect("Windows system directory");
+            let mut child=Command::new(std::path::PathBuf::from(system).join("System32").join("cmd.exe")).args(["/d","/c","exit","7"]).spawn().unwrap();
+            assert!(await_replacement(&root,&plan,&mut child,Duration::from_secs(10)).is_err());
+            assert_eq!(child.wait().unwrap().code(),Some(7));
+            assert_eq!(fs::read(root.join("old-package")).unwrap(),b"recovery");
+            fs::write(root.join("ready.json"),b"{}").unwrap();
+            assert!(readiness(&root,&plan).is_err());
+            fs::remove_dir_all(root).unwrap();
+        }
+        #[test]
+        fn replacement_fixture_child(){
+            let Some(root)=std::env::var_os("UPDAINIUM_TEST_READY_ROOT")else{return;};
+            let root=std::path::PathBuf::from(root);
+            let mode=std::env::var("UPDAINIUM_TEST_READY_MODE").unwrap();
+            let plan:Plan=bounded_json(&root.join("plan.json"),8192).unwrap();
+            let receipt=Ready{schema:1,plan_revision:plan_revision(&plan).unwrap(),pid:if mode=="wrong-pid"{plan.parent_pid}else{std::process::id()},created:creation_time(unsafe{GetCurrentProcess()}).unwrap()};
+            publish_evidence(&root,"ready.json",&receipt,false).unwrap();
+            if mode=="early-exit"{return;}
+            let deadline=Instant::now()+Duration::from_secs(12);
+            while Instant::now()<deadline&&!root.join("stop-fixture").exists(){std::thread::sleep(Duration::from_millis(40));}
+        }
+        #[test]
+        fn real_child_receipt_requires_stable_exact_process(){
+            struct Fixture{root:std::path::PathBuf,child:std::process::Child}
+            impl Drop for Fixture{
+                fn drop(&mut self){
+                    let _=fs::write(self.root.join("stop-fixture"),b"stop");
+                    // Only terminate the disposable test harness child.
+                    if self.child.try_wait().ok().flatten().is_none(){let _=self.child.kill();}
+                    let _=self.child.wait();let _=fs::remove_dir_all(&self.root);
+                }
+            }
+            for mode in ["success","early-exit","wrong-pid"]{
+                let root=std::env::temp_dir().join(format!("updainium-live-ready-{}-{}-{mode}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+                fs::create_dir(&root).unwrap();
+                fs::write(root.join("old-package"),b"keep").unwrap();
+                let plan=Plan{schema:4,repository:String::new(),parent_pid:std::process::id(),parent_created:Some(creation_time(unsafe{GetCurrentProcess()}).unwrap()),old:Default::default(),new:Default::default()};
+                fs::write(root.join("plan.json"),serde_json::to_vec(&plan).unwrap()).unwrap();
+                let name=format!("{}::replacement_fixture_child",module_path!().split_once("::").unwrap().1);
+                let child=Command::new(std::env::current_exe().unwrap()).args(["--exact",&name,"--nocapture"])
+                    .env("UPDAINIUM_TEST_READY_ROOT",&root).env("UPDAINIUM_TEST_READY_MODE",mode).spawn().unwrap();
+                let mut fixture=Fixture{root,child};
+                let budget=if mode=="wrong-pid"{Duration::from_secs(4)}else{Duration::from_secs(10)};
+                let result=await_replacement(&fixture.root,&plan,&mut fixture.child,budget);
+                if mode=="success"{
+                    assert!(result.is_ok(),"{result:?}");
+                    let confirmed=confirmation(&fixture.root,&plan).unwrap().unwrap();
+                    assert_eq!(confirmed.pid,fixture.child.id());
+                }else{
+                    assert!(result.is_err(),"{mode} must not confirm readiness");
+                    assert!(confirmation(&fixture.root,&plan).unwrap().is_none());
+                }
+                assert_eq!(fs::read(fixture.root.join("old-package")).unwrap(),b"keep");
+                fs::write(fixture.root.join("stop-fixture"),b"stop").unwrap();
+                assert!(fixture.child.wait().unwrap().success());
+                assert!(readiness(&fixture.root,&plan).unwrap().is_some(),"child fixture must actually publish its receipt");
+            }
+        }
+        #[test]
+        fn rollback_restores_exact_package_and_preserves_user_data(){
+            let root=std::env::temp_dir().join(format!("updainium-rollback-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            fs::create_dir(&root).unwrap();let txn=root.join(TXN);fs::create_dir(&txn).unwrap();let old=txn.join("old");fs::create_dir(&old).unwrap();
+            let data=root.join("app-data");fs::create_dir(&data).unwrap();fs::write(data.join("settings.json"),b"keep").unwrap();
+            for name in FILES{fs::write(old.join(name),format!("old-{name}")).unwrap();fs::write(root.join(name),format!("new-{name}")).unwrap();}
+            let plan=Plan{schema:2,repository:String::new(),parent_pid:1,parent_created:Some(1),old:hashes(&old).unwrap(),new:hashes(&root).unwrap()};
+            fs::write(root.join(FILES[1]),b"changed").unwrap();
+            assert!(restore_previous_files(&root,&txn,&plan).is_err());
+            assert_eq!(package_digest(&root.join(FILES[0])).unwrap(),plan.new[0]);
+            fs::write(root.join(FILES[1]),format!("new-{}",FILES[1])).unwrap();
+            restore_previous_files(&root,&txn,&plan).unwrap();
+            assert_eq!(hashes(&root).unwrap(),plan.old);
+            assert_eq!(fs::read(data.join("settings.json")).unwrap(),b"keep");
+            fs::remove_dir_all(root).unwrap();
         }
         #[test]
         fn atomic_replacement_does_not_change_other_files(){
@@ -311,6 +614,25 @@ mod windows {
 }
 #[cfg(windows)]
 pub use windows::{recover_startup,helper,show_error};
+#[cfg(windows)]
+pub(crate) use windows::PreparedExit;
+#[cfg(not(windows))]
+pub(crate) struct PreparedExit;
+#[cfg(not(windows))]
+impl PreparedExit{pub(crate) fn launch(self)->Result<(),String>{Err("Unsupported self-update platform.".into())}}
+
+#[tauri::command]
+pub(crate) async fn confirm_self_update_ready(app:tauri::AppHandle)->Result<(),String>{
+    #[cfg(windows)]{
+        use tauri::Manager;
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        tauri::async_runtime::spawn_blocking(move||{
+            let _admission=crate::admit_gui_mutation(&app)?;
+            windows::acknowledge_ready(&config)
+        }).await.map_err(|_|"Self-update readiness worker failed.".to_owned())?
+    }
+    #[cfg(not(windows))]{let _=app;Ok(())}
+}
 
 fn release_version(tag:&str)->Option<[u32;3]>{
     let clean=tag.strip_prefix('v').unwrap_or(tag);
@@ -374,9 +696,11 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
         let root=std::path::PathBuf::from(info.directory);
         let app_worker=app.clone();
-        tauri::async_runtime::spawn_blocking(move||{
+        let prepared=tauri::async_runtime::spawn_blocking(move||{
+            let _admission=crate::admit_gui_mutation(&app_worker)?;
             let transfers=app_worker.state::<crate::DownloadsState>();
             let _transfer=transfers.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
+            crate::package_managers::require_native_idle(&config)?;
             let directory=std::fs::canonicalize(cache_dir).map_err(|e|e.to_string())?;
             crate::check_regular_file(Path::new(&path))?;
             let archive=std::fs::canonicalize(path).map_err(|e|e.to_string())?;
@@ -392,10 +716,9 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
             if crate::verified_cache_name(&expected_url,&asset_name,&digest,Some(&id))?!=name{return Err("Self-update cached asset does not match the reviewed release.".into());}
             crate::require_cached_asset_binding(&directory,name,&id,&expected_url,&asset_name,Some(&digest),&digest)?;
             if crate::tracked_authority::source(&config,&id)?!=row{return Err("Self-update catalog selection changed during preparation.".into());}
-            windows::prepare(&root,&archive,&digest,&source_url)
+            windows::prepare(&root,&archive,&digest,&source_url,version,arch)
         }).await.map_err(|e|e.to_string())??;
-        app.exit(0);
-        Ok(())
+        crate::request_gui_exit_with(&app,Some(prepared))
     }
     #[cfg(not(windows))]
     {let _=(app,source_url,tag,asset_name,path,sha256);Err("Automatic replacement is only supported for identified Windows portable builds.".into())}

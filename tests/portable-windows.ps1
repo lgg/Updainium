@@ -63,14 +63,14 @@ function Invoke-PortableWorker([string]$workerScript) {
         return @{ code = $process.ExitCode; stdout = $stdoutTask.GetAwaiter().GetResult(); stderr = $stderrTask.GetAwaiter().GetResult() }
     } finally { $process.Dispose() }
 }
-function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '', [int]$retention = 1, [string]$snapshotId = '', [string]$destination = '', [bool]$startupVerified = $false, [string]$catalogPath = '', [string]$revision = '', [bool]$standaloneExe = $false) {
+function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '', [int]$retention = 1, [string]$snapshotId = '', [string]$destination = '', [bool]$startupVerified = $false, [string]$catalogPath = '', [string]$revision = '', [bool]$standaloneExe = $false, [string]$startupDataRevision = '') {
     $sha = if ($archive) {
         $algorithm = [Security.Cryptography.SHA256]::Create()
         try { [BitConverter]::ToString($algorithm.ComputeHash([IO.File]::ReadAllBytes($archive))).Replace('-', '') }
         finally { $algorithm.Dispose() }
     } else { '' }
     if ($digestOverride) { $sha = $digestOverride }
-    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable; retention = $retention; snapshotId = $snapshotId; destination = $destination; startupVerified = $startupVerified; catalogPath = $catalogPath; revision = $revision; standaloneExe = $standaloneExe } | ConvertTo-Json -Compress
+    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable; retention = $retention; snapshotId = $snapshotId; destination = $destination; startupVerified = $startupVerified; startupDataRevision = $(if($startupDataRevision){$startupDataRevision}else{$null}); catalogPath = $catalogPath; revision = $revision; standaloneExe = $standaloneExe } | ConvertTo-Json -Compress
     $result = Invoke-PortableWorker $script
     if ($shouldFail) {
         Assert ($result.code -ne 0) "Expected $operation to fail for $target"
@@ -82,22 +82,47 @@ function Run-Operation([string]$operation, [string]$archive = '', [string]$versi
     try { return (ConvertFrom-Json -InputObject $result.stdout -ErrorAction Stop) }
     catch { throw "Invalid JSON for portable $operation at ${target}: $($_.Exception.Message); stdout: $($result.stdout); stderr: $($result.stderr)" }
 }
-# Normalize only disposable fixture trees, never real application data.
-# Set-Acl can rewrite inherited ACEs as explicit rules on moved NTFS trees.
-function Initialize-ReclaimFixtureAcl([string[]]$folders) {
+# Verify the actual installation and relocation ACLs without rewriting them.
+function Assert-ReclaimFixtureAcl([string[]]$folders) {
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
-    $icacls=Join-Path $env:SystemRoot 'System32\icacls.exe'
     foreach($folder in $folders){
         Assert ($folder.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase)) 'ACL fixture escaped its private test root'
-        $output=& $icacls $folder /reset /T /Q
-        Assert ($LASTEXITCODE -eq 0) "Fixture ACL reset failed: $output"
-        $output=& $icacls $folder /setowner ('*'+$sid.Value) /T /Q
-        Assert ($LASTEXITCODE -eq 0) "Fixture owner update failed: $output"
         foreach($entry in (@(Get-Item -LiteralPath $folder)+@(Get-ChildItem -LiteralPath $folder -Recurse -Force))){
             $acl=Get-Acl -LiteralPath $entry.FullName
             Assert ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $sid.Value -and !$acl.AreAccessRulesProtected -and !(@($acl.Access|Where-Object {!$_.IsInherited}).Count)) "Unsupported fixture ACL at $($entry.FullName): $($acl.Sddl)"
         }
     }
+}
+# Preserve the original NTFS file by same-volume rename; modify an exact byte
+# copy instead. Restoring by Set-Acl or icacls /reset may change inherited
+# descriptor flags even when the effective permissions look identical.
+function Save-AclFixtureFile([string]$path) {
+    Assert ($path.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase)) 'ACL fixture escaped its private test root'
+    $saved=Join-Path ([IO.Path]::GetDirectoryName($path)) ('.acl-original-'+[Guid]::NewGuid().ToString('N'))
+    # The original must not be visible to the portable tree inventory.
+    $saved=Join-Path $root ([IO.Path]::GetFileName($saved))
+    $sddl=(Get-Acl -LiteralPath $path).Sddl
+    $hash=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+    [IO.File]::Move($path,$saved)
+    try {
+        Assert ((Get-Acl -LiteralPath $saved).Sddl -ceq $sddl) 'Same-volume rename changed original ACL'
+        [IO.File]::Copy($saved,$path)
+        $owner=(Get-Acl -LiteralPath $saved).GetOwner([Security.Principal.SecurityIdentifier])
+        $ownerOutput=& (Join-Path $env:SystemRoot 'System32\icacls.exe') $path /setowner ('*'+$owner.Value) /Q
+        Assert ($LASTEXITCODE -eq 0) "Fixture copy owner update failed: $ownerOutput"
+        Assert ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ceq $hash) 'ACL test copy changed package bytes'
+    } catch {
+        if([IO.File]::Exists($path)){[IO.File]::Delete($path)}
+        [IO.File]::Move($saved,$path)
+        throw
+    }
+    return @{path=$path;saved=$saved;sddl=$sddl;hash=$hash}
+}
+function Restore-AclFixtureFile($fixture) {
+    [IO.File]::Delete($fixture.path)
+    [IO.File]::Move($fixture.saved,$fixture.path)
+    Assert ((Get-Acl -LiteralPath $fixture.path).Sddl -ceq $fixture.sddl) 'Fixture did not restore original ACL exactly'
+    Assert ((Get-FileHash -LiteralPath $fixture.path -Algorithm SHA256).Hash -ceq $fixture.hash) 'Fixture did not restore original bytes exactly'
 }
 function Install-ReclaimFixture([string]$archive,[string]$version,[string]$target) {
     Run-Operation -operation install -archive $archive -version $version -target $target -standaloneExe ([bool]$ReclaimOnly)
@@ -130,6 +155,11 @@ try {
     try {$stream.WriteByte(42)} finally {$stream.Dispose()}
     $state=Run-Operation -operation install -archive $single1 -version '4.0.0.8' -target $singleDir -executable 'ContextMenuManager.exe' -standaloneExe $true
     Assert ($state.version -eq '4.0.0.8') 'Standalone install failed'
+    $expectedOwner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    foreach($ownedPath in @($singleDir,(Join-Path $singleDir 'ContextMenuManager.exe'),(Join-Path $singleDir '.updainium-portable.json'))){
+        $ownedAcl=Get-Acl -LiteralPath $ownedPath
+        Assert ($ownedAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $expectedOwner) "Fresh transaction object has unexpected owner: $ownedPath"
+    }
     Set-Content -LiteralPath (Join-Path $singleDir 'user.txt') -Value 'preserve'
     Run-Operation -operation install -archive $single2 -version '4.0.0.9' -target $singleDir -executable 'ContextMenuManager.exe' -standaloneExe $true -shouldFail $true -digestOverride ('0'*64) -expectedError 'checksum mismatch'
     Assert ((Run-Operation status '' '' $singleDir).version -eq '4.0.0.8') 'Checksum failure changed active version'
@@ -159,14 +189,44 @@ try {
     $originalBytes = [IO.File]::ReadAllBytes($exePath)
     try {
         [IO.File]::WriteAllText($exePath, 'modified executable')
-        Run-Operation launch '' '' $directory $true '' 'App.exe' 'Login launch requires' 1 '' '' $true
+        Run-Operation launch '' '' $directory $true '' 'App.exe' 'Managed package file changed' 1 '' '' $true
     } finally { [IO.File]::WriteAllBytes($exePath, $originalBytes) }
     $extra=Join-Path $directory 'unowned.dll'
     try {
         [IO.File]::WriteAllText($extra, 'additional executable content')
-        Run-Operation launch '' '' $directory $true '' 'App.exe' 'Login launch requires' 1 '' '' $true
+        Run-Operation launch '' '' $directory $true '' 'App.exe' 'Unknown non-data file' 1 '' '' $true
     } finally { Remove-Item -LiteralPath $extra -Force }
+    $settingsFile=Join-Path $directory 'local-settings.json'
+    try {
+        [IO.File]::WriteAllText($settingsFile,'{"theme":"dark"}')
+        Run-Operation launch '' '' $directory $true '' 'App.exe' 'Login launch requires' 1 '' '' $true
+        $dataReview=Run-Operation startup-review
+        Assert ($dataReview.revision -cmatch '^[a-f0-9]{64}$' -and @($dataReview.files).Count -eq 1) 'Extra text review is missing'
+        Assert ($dataReview.files[0].path -eq 'local-settings.json' -and $dataReview.files[0].text -eq '{"theme":"dark"}') 'Extra text preview differs'
+        $reviewed=Run-Operation -operation launch -startupVerified $true -startupDataRevision $dataReview.revision
+        Assert ($reviewed.version -eq 'v1') 'Exact reviewed data was refused'
+        [IO.File]::WriteAllText($settingsFile,'{"theme":"light"}')
+        Run-Operation -operation launch -startupVerified $true -startupDataRevision $dataReview.revision -shouldFail $true -expectedError 'Login launch requires'
+        [IO.File]::WriteAllBytes($settingsFile,[byte[]]@(0,1,2,3))
+        Run-Operation -operation startup-review -shouldFail $true -expectedError 'Non-text'
+    } finally { Remove-Item -LiteralPath $settingsFile -Force }
     Set-Content -LiteralPath (Join-Path $directory 'user.txt') -Value 'user data'
+    # The package bytes are unchanged but its ACL is locally customized.
+    $packageAcl=Get-Acl -LiteralPath $exePath
+    $packageFixture=Save-AclFixtureFile $exePath
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    $icacls=Join-Path $env:SystemRoot 'System32\icacls.exe'
+    $output=& $icacls $exePath /grant ('*'+$sid.Value+':(R)') /Q
+    Assert ($LASTEXITCODE -eq 0) "Package ACL fixture failed: $output"
+    $customAcl=(Get-Acl -LiteralPath $exePath).Sddl
+    Assert ($customAcl -cne $packageAcl.Sddl) 'Package ACL fixture did not change metadata'
+    try {
+        Run-Operation install $v2 'v2' $directory $true '' 'App.exe' 'access metadata differs'
+        Assert ((Get-Acl -LiteralPath $exePath).Sddl -ceq $customAcl) 'Rejected update changed package ACL'
+        Assert ((Get-Content -LiteralPath $exePath -Raw) -eq 'version 1') 'Rejected ACL update changed package bytes'
+    } finally {
+        Restore-AclFixtureFile $packageFixture
+    }
     $state = Run-Operation install $v2 'v2'
     Assert ($state.version -eq 'v2' -and $state.rollback) 'Update or backup failed'
     Assert (!(Test-Path (Join-Path $directory 'obsolete.txt'))) 'Obsolete package file was not removed'
@@ -179,6 +239,36 @@ try {
         @{ schema = 1; sourceId = $sourceId; sourceUrl = $sourceUrl; directoryKey = $manifest.directoryKey } |
             ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $txn 'transaction.json') -Encoding UTF8
     }
+    # Simulate interruption after promotion, before the final recovery call.
+    # Alter only an ACL and require the original package to remain protected.
+    $aclDir=Join-Path $root 'AclRecovery'
+    $null=Run-Operation install $v1 'v1' $aclDir
+    $aclManifest=Get-Content -LiteralPath (Join-Path $aclDir '.updainium-portable.json') -Raw | ConvertFrom-Json
+    $aclTxn=Join-Path $root ('.updainium-txn-'+$aclManifest.directoryKey)
+    $originalScript=$script
+    $boundary='        } finally {'+[Environment]::NewLine+'            Recover-Transaction $txn $root $backup'
+    if(!$script.Contains($boundary)){$boundary='        } finally {'+"`n"+'            Recover-Transaction $txn $root $backup'}
+    Assert ($script.Contains($boundary)) 'Promotion recovery fixture boundary missing'
+    try {
+        $script=$script.Replace($boundary,('        } finally {'+"`n"+'            Fail "fixture interrupted after promotion"'))
+        Run-Operation install $v2 'v2' $aclDir $true '' 'App.exe' 'fixture interrupted after promotion'
+    } finally {$script=$originalScript}
+    $ready=Get-Content -LiteralPath (Join-Path $aclTxn 'ready') -Raw | ConvertFrom-Json
+    Assert ($ready.schema -eq 3 -and $ready.originalDigest -match '^[a-fA-F0-9]{64}$') 'Missing metadata-bound ready evidence'
+    $promotedExe=Join-Path $aclDir 'App.exe'
+    $promotedAcl=Get-Acl -LiteralPath $promotedExe
+    $promotedFixture=Save-AclFixtureFile $promotedExe
+    $output=& $icacls $promotedExe /grant ('*'+$sid.Value+':(R)') /Q
+    Assert ($LASTEXITCODE -eq 0) "Promoted ACL fixture failed: $output"
+    Assert ((Get-Acl -LiteralPath $promotedExe).Sddl -cne $promotedAcl.Sddl) 'Promoted ACL fixture did not change metadata'
+    try {
+        Run-Operation status '' '' $aclDir $true '' 'App.exe' 'Promoted tree differs'
+        Assert (Test-Path -LiteralPath (Join-Path $aclTxn 'current\App.exe')) 'ACL mismatch consumed original package'
+        Assert (Test-Path -LiteralPath (Join-Path $aclTxn 'ready')) 'ACL mismatch consumed ready evidence'
+    } finally {
+        Restore-AclFixtureFile $promotedFixture
+    }
+    Assert ((Run-Operation status '' '' $aclDir).version -eq 'v2') 'Restored ACL could not recover promotion'
     # Oversized/unrecognized metadata must never trigger recovery or mutate live data.
     [IO.Directory]::CreateDirectory($txn) | Out-Null
     [IO.File]::WriteAllText((Join-Path $txn 'transaction.json'),('x'*65537))
@@ -198,9 +288,20 @@ try {
     Assert ($state.version -eq 'v1') 'Rollback failed'
     Assert (Test-Path (Join-Path $directory 'obsolete.txt')) 'Previous files were not restored'
     New-Transaction
-    Copy-Item -LiteralPath $backup -Destination (Join-Path $txn 'stage') -Recurse
+    # A legacy recovery fixture must use a real managed tree, not Copy-Item:
+    # copying under an elevated token can assign Administrators ownership.
+    # Rename the existing backup into the simulated stage, preserving NTFS ACLs.
+    $legacyStage=Join-Path $txn 'stage'
+    $legacyAcl=@{}
+    foreach($entry in (@(Get-Item -LiteralPath $backup)+@(Get-ChildItem -LiteralPath $backup -Recurse -Force))){
+        $legacyAcl[$entry.FullName.Substring($backup.Length)]=(Get-Acl -LiteralPath $entry.FullName).Sddl
+    }
+    [IO.Directory]::Move($backup,$legacyStage)
     [IO.Directory]::Move($directory, (Join-Path $txn 'current'))
-    [IO.Directory]::Move((Join-Path $txn 'stage'), $directory)
+    [IO.Directory]::Move($legacyStage, $directory)
+    foreach($relative in $legacyAcl.Keys){
+        Assert ((Get-Acl -LiteralPath ($directory+$relative)).Sddl -ceq $legacyAcl[$relative]) "Legacy promotion changed original ACL: $relative"
+    }
     Assert ((Run-Operation status).version -eq 'v2') 'Promoted transaction was not recovered'
     Assert (!(Test-Path $txn)) 'Promoted transaction was not cleaned'
     Assert ((Run-Operation rollback).version -eq 'v1') 'Recovered backup could not be restored'
@@ -237,6 +338,16 @@ try {
     Run-Operation open-folder '' '' $foreign $true
     Run-Operation install $v2 'v2' $foreign $true
     Assert (Test-Path (Join-Path $foreign 'keep.txt')) 'Foreign folder was modified'
+    # Uninstall may only remove unchanged, privately owned package files.
+    $uninstallManifest=Get-Content -LiteralPath (Join-Path $directory '.updainium-portable.json') -Raw | ConvertFrom-Json
+    $ownerSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    foreach($managed in $uninstallManifest.files){
+        $managedPath=Join-Path $directory $managed.path
+        if((Test-Path -LiteralPath $managedPath -PathType Leaf) -and (Get-FileHash -LiteralPath $managedPath -Algorithm SHA256).Hash -ieq $managed.sha256){
+            $acl=Get-Acl -LiteralPath $managedPath
+            Assert ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $ownerSid -and !$acl.AreAccessRulesProtected -and !(@($acl.Access|Where-Object {!$_.IsInherited}).Count)) "Unexpected ACL on unchanged package file $managedPath : $($acl.Sddl)"
+        }
+    }
     $state = Run-Operation uninstall
     Assert (!$state.version) 'Uninstalled version still detected'
     Run-Operation open-folder '' '' $directory $true
@@ -353,15 +464,18 @@ try {
     $null=Run-Operation relocate '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean
     $catalogPath=Join-Path $root 'settings.json'
     @{version=1;sources=@(@{id=$sourceId;url=$sourceUrl;portableDirectory=$newClean})}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $catalogPath -Encoding UTF8
-    Initialize-ReclaimFixtureAcl @($oldClean,$newClean)
+    Assert-ReclaimFixtureAcl @($oldClean,$newClean)
     # An explicit ACE must block deletion even when all bytes are identical.
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
     $icacls=Join-Path $env:SystemRoot 'System32\icacls.exe'
-    $output=& $icacls (Join-Path $oldClean 'App.exe') /grant ('*'+$sid.Value+':(R)') /Q
-    Assert ($LASTEXITCODE -eq 0) "Explicit ACL fixture failed: $output"
-    Run-Operation reclaim-preview '' '' $oldClean $true '' 'App.exe' 'Explicit, shared or protected ownership metadata' 1 '' $newClean $false $catalogPath
-    Assert (Test-Path -LiteralPath (Join-Path $oldClean 'App.exe')) 'Explicit ACL protection lost source'
-    Initialize-ReclaimFixtureAcl @($oldClean,$newClean)
+    $reclaimFixture=Save-AclFixtureFile (Join-Path $oldClean 'App.exe')
+    try {
+        $output=& $icacls (Join-Path $oldClean 'App.exe') /grant ('*'+$sid.Value+':(R)') /Q
+        Assert ($LASTEXITCODE -eq 0) "Explicit ACL fixture failed: $output"
+        Run-Operation reclaim-preview '' '' $oldClean $true '' 'App.exe' 'Explicit, shared or protected ownership metadata' 1 '' $newClean $false $catalogPath
+        Assert (Test-Path -LiteralPath (Join-Path $oldClean 'App.exe')) 'Explicit ACL protection lost source'
+    } finally { Restore-AclFixtureFile $reclaimFixture }
+    Assert-ReclaimFixtureAcl @($oldClean,$newClean)
     $review=Run-Operation reclaim-preview '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean $false $catalogPath
     Assert ($review.files -ge 2 -and $review.bytes -gt 0) 'Exact original recovery review failed'
     Run-Operation reclaim-commit '' '' $oldClean $true '' 'App.exe' 'Recovery review changed' 1 '' $newClean $false $catalogPath ('A'*64)
@@ -403,7 +517,7 @@ try {
     $newManifest=Get-Content -LiteralPath (Join-Path $newMulti '.updainium-portable.json') -Raw|ConvertFrom-Json
     $oldPrevious=Join-Path $root ('.updainium-previous-'+$oldManifest.directoryKey)
     $newPrevious=Join-Path $root ('.updainium-previous-'+$newManifest.directoryKey)
-    Initialize-ReclaimFixtureAcl @($oldMulti,$newMulti,$oldPrevious,$newPrevious)
+    Assert-ReclaimFixtureAcl @($oldMulti,$newMulti,$oldPrevious,$newPrevious)
     $multiReview=Run-Operation reclaim-preview '' '' $oldMulti $false '' 'App.exe' '' 1 '' $newMulti $false $catalogPath
     if ($ReclaimOnly) { Assert ($multiReview.files -eq 4) 'Both standalone ownership trees must be reviewed' }
     else { Assert ($multiReview.files -ge 5) 'Multiple original trees were not reviewed' }

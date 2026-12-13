@@ -176,7 +176,7 @@
   .category-chip.active {
     background: var(--accent, #705394);
     border-color: var(--accent, #705394);
-    color: white;
+    color: var(--on-accent,#fff);
   }
   .secondary-button {
     padding: 10px 20px;

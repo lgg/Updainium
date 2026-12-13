@@ -12,8 +12,8 @@ env:
 
 jobs:
   verify-source:
-    if: ${{ false }} # Paused until owner approves self-hosted execution
-    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
+    if: ${{ false }} # Retired legacy workflow; not part of the Windows portable release pipeline.
+    runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: read
@@ -28,7 +28,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
             jq -e --arg sha "$GITHUB_SHA" '.head_sha == $sha and .path == ".github/workflows/test.yml" and .event == "workflow_dispatch" and .conclusion == "success"'
   build:
-    if: ${{ false }} # Paused until owner approves self-hosted execution
+    if: ${{ false }} # Retired legacy workflow; not part of the Windows portable release pipeline.
     needs: verify-source
     permissions:
       contents: read
@@ -37,38 +37,38 @@ jobs:
       matrix:
         include:
           # Linux x64
-          - os: [self-hosted, Linux, X64, updainium-runner-linux-ci]
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             rustTargets: x86_64-unknown-linux-gnu
             bundles: deb,rpm,appimage
           # Linux ARM64 (cross-compiled on x64: the aarch64 linuxdeploy AppImage
           # tooling cannot execute here, so no AppImage for this target)
-          - os: [self-hosted, Linux, X64, updainium-runner-linux-ci]
+          - os: ubuntu-24.04
             target: aarch64-unknown-linux-gnu
             rustTargets: aarch64-unknown-linux-gnu
             bundles: deb,rpm
           # Windows x64
-          - os: [self-hosted, Windows, X64, updainium-runner-win-ci]
+          - os: windows-2022
             target: x86_64-pc-windows-msvc
             rustTargets: x86_64-pc-windows-msvc
             bundles: msi,nsis
           # Windows ARM64
-          - os: [self-hosted, Windows, X64, updainium-runner-win-ci]
+          - os: windows-2022
             target: aarch64-pc-windows-msvc
             rustTargets: aarch64-pc-windows-msvc
             bundles: msi
           # macOS Apple Silicon
-          - os: [self-hosted, macOS, ARM64, updainium-runner-macos-arm64-ci]
+          - os: macos-15
             target: aarch64-apple-darwin
             rustTargets: aarch64-apple-darwin
             bundles: dmg
           # macOS Intel x64
-          - os: [self-hosted, macOS, ARM64, updainium-runner-macos-arm64-ci]
+          - os: macos-15
             target: x86_64-apple-darwin
             rustTargets: x86_64-apple-darwin
             bundles: dmg
           # macOS Universal (ARM64 + x64)
-          - os: [self-hosted, macOS, ARM64, updainium-runner-macos-arm64-ci]
+          - os: macos-15
             target: universal-apple-darwin
             rustTargets: aarch64-apple-darwin,x86_64-apple-darwin
             bundles: dmg
@@ -212,9 +212,9 @@ jobs:
           retention-days: 1
 
   publish:
-    if: ${{ false }} # Paused until owner approves self-hosted execution
+    if: ${{ false }} # Retired legacy workflow; not part of the Windows portable release pipeline.
     needs: build
-    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       discussions: write  # needed when a release discussion is requested

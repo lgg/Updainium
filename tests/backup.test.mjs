@@ -341,3 +341,46 @@ test("backup rejects private repository routes the native credential scope canno
  const bad={...raw.sources[0],privateProvider:"other"};
  assert.throws(()=>restoreSources(raw,[bad],"replace"));
 });
+
+test("replacement retains matching local installed normalization but never imports it or reuses stale evidence",()=>{
+ const pattern="(\\d+\\.\\d+)";
+ const source={...fixture().sources[0],versionExtractionSource:"asset",versionExtractionPattern:pattern};
+ const backup=parseBackup(JSON.stringify({...fixture(),sources:[source]}));
+ const known={tag:"build-old",version:"4.2",pattern,source:"asset"};
+ const local={...source,id:"local",appIdentifier:"vendor.app",lastKnownInstalledVersion:"build-old",installedNormalization:known};
+ assert.deepEqual(restoreSources(backup,[local],"replace")[0].installedNormalization,known);
+ assert.deepEqual(restoreSources(backup,[local],"merge")[0].installedNormalization,known);
+ assert.equal(restoreSources(backup,[],"replace")[0].installedNormalization,undefined);
+ assert.equal(restoreSources(backup,[{...local,lastKnownInstalledVersion:"other"}],"replace")[0].installedNormalization,undefined);
+ assert.equal(restoreSources(backup,[{...local,appIdentifier:undefined}],"replace")[0].installedNormalization,undefined);
+ const changed=parseBackup(JSON.stringify({...fixture(),sources:[{...source,versionExtractionPattern:"(\\d+)"}]}));
+ assert.equal(restoreSources(changed,[local],"replace")[0].installedNormalization,undefined);
+});
+
+
+test("portable repository input rejects control characters and native-incompatible byte lengths",()=>{
+ const raw=fixture();
+ for(const url of ["https://github.com/owner/a\tb"," https://github.com/owner/app","https://github.com/owner/app\u0085","https://github.com/owner/"+ "a".repeat(4096),"https://github.com/owner/"+ "é".repeat(2048),"https://github.com/owner/\ud800"]){
+  assert.throws(()=>parseBackup(JSON.stringify({...raw,sources:[{...raw.sources[0],url}]})));
+ }
+ const url="https://forge.example:8443/group/subgroup/app";
+ const backup=parseBackup(JSON.stringify({...raw,sources:[{...raw.sources[0],url}]}));
+ assert.equal(backup.sources[0].url,url);
+});
+test("merge retains private catalog provenance without rebinding matching local entries",()=>{
+ const raw=fixture();const source={...raw.sources[0],privateCatalogOrigin:true};
+ const backup=parseBackup(JSON.stringify({...raw,sources:[source]}));
+ const local={...raw.sources[0],id:"local",appIdentifier:"local.app",portableDirectory:"C:/Apps/Example",version:"local-version",assetPattern:"local"};
+ const merged=restoreSources(backup,[local],"merge");
+ assert.deepEqual(merged,[{...local,privateCatalogOrigin:true}]);assert.equal(local.privateCatalogOrigin,undefined);
+ const exported=createBackup({sources:merged,backgroundEnabled:false});
+ assert.equal(exported.sources[0].privateCatalogOrigin,true);assert.equal(exported.sources[0].portableDirectory,undefined);
+ const plain=parseBackup(JSON.stringify(raw));
+ assert.equal(restoreSources(plain,merged,"merge")[0].privateCatalogOrigin,true);
+});
+
+test("shared Gist import refuses historical revision links instead of silently importing latest",()=>{
+ const rev="a".repeat(40);
+ for(const input of ["https://gist.github.com/alice/abc123/"+rev,"https://gist.github.com/alice/abc123/anything","https://gist.github.com/alice//abc123","https://gist.github.com/alice/../abc123","https://gist.github.com/alice/abc123?revision="+rev])assert.throws(()=>parseGistId(input));
+ assert.equal(parseGistId("https://gist.github.com/alice/abc123/#file-updainium-settings-json"),"abc123");
+});

@@ -15,12 +15,16 @@ mod private_provider;
 mod backup;
 mod cache_permissions;
 mod download_control;
-use download_control::{transfer_or_cancel,transfer_ready,controlled_digest,reviewed_digest,DigestReview,open_partial,backoff_delay,is_strong_etag,parse_resume_range};
+mod download_budget;
+mod request_registry;
+mod shutdown_gate;
+use download_control::{transfer_ready,controlled_digest,reviewed_digest,DigestReview,open_partial,backoff_delay,is_strong_etag,parse_resume_range};
 mod appearance;
 mod theme_manager;
 mod plugin_import;
 mod theme_package;
 mod deep_link;
+pub mod cli_delivery;
 pub mod external;
 pub mod external_store;
 pub mod headless_check;
@@ -112,6 +116,7 @@ struct DownloadControl {
     cancelled: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     sequence:Arc<AtomicU64>,
+    clock:Arc<std::sync::Mutex<download_budget::ActiveClock>>,
 }
 
 #[derive(Default)]
@@ -162,11 +167,27 @@ fn prepare_linux_rendering() {}
 
 const MODEL_COMPRESSED_LIMIT:u64=128*1024*1024;
 const MODEL_DECOMPRESSED_LIMIT:u64=256*1024*1024;
-static MODEL_TRANSFER:std::sync::LazyLock<Arc<Mutex<()>>>=std::sync::LazyLock::new(||Arc::new(Mutex::new(())));
+static MODEL_REQUESTS:std::sync::LazyLock<request_registry::SingleRequestRegistry>=std::sync::LazyLock::new(Default::default);
+fn check_model_cancel(flag:&AtomicBool)->Result<(),String>{
+    if flag.load(Ordering::Acquire){Err("Translation model request cancelled.".into())}else{Ok(())}
+}
+async fn model_io<T>(future:impl std::future::Future<Output=Result<T,reqwest::Error>>,flag:&AtomicBool)->Result<T,String>{
+    tokio::pin!(future);
+    loop{
+        check_model_cancel(flag)?;
+        tokio::select!{
+            result=&mut future=>{check_model_cancel(flag)?;return result.map_err(|e|e.without_url().to_string());}
+            _=tokio::time::sleep(Duration::from_millis(100))=>{}
+        }
+    }
+}
+#[tauri::command]
+fn cancel_translation_model(request_id:String)->Result<bool,String>{MODEL_REQUESTS.cancel(&request_id)}
 fn model_url_allowed(url:&reqwest::Url)->bool{
     url.scheme()=="https"&&url.host_str()==Some("firefox-settings-attachments.cdn.mozilla.net")&&url.port().is_none()&&url.username().is_empty()&&url.password().is_none()
 }
-fn decode_translation_model(compressed:&[u8],expected:Option<&str>,compressed_hash:Option<&str>,limit:u64)->Result<Vec<u8>,String>{
+fn decode_translation_model(compressed:&[u8],expected:Option<&str>,compressed_hash:Option<&str>,limit:u64,flag:&AtomicBool)->Result<Vec<u8>,String>{
+    check_model_cancel(flag)?;
     let deadline=std::time::Instant::now()+Duration::from_secs(60);
     if compressed_hash.is_some_and(|hash|format!("{:x}",Sha256::digest(compressed))!=hash){return Err("Translation model compressed checksum mismatch.".into());}
     let mut decoder=zstd::stream::read::Decoder::new(compressed).map_err(|e|e.to_string())?;
@@ -174,20 +195,27 @@ fn decode_translation_model(compressed:&[u8],expected:Option<&str>,compressed_ha
     decoder.window_log_max(27).map_err(|e|e.to_string())?;
     let mut result=Vec::new();let mut buffer=[0u8;65536];let mut digest=Sha256::new();
     loop{
+        check_model_cancel(flag)?;
         if std::time::Instant::now()>=deadline{return Err("Translation model decompression timed out.".into());}
         let n=decoder.read(&mut buffer).map_err(|e|e.to_string())?;
         if n==0{break;}
         if result.len() as u64+n as u64>limit{return Err("Translation model exceeds decompression budget.".into());}
         digest.update(&buffer[..n]);result.extend_from_slice(&buffer[..n]);
     }
+    check_model_cancel(flag)?;
     if expected.is_some_and(|hash|format!("{:x}",digest.finalize())!=hash){return Err("Translation model checksum mismatch.".into());}
     Ok(result)
 }
 #[tauri::command]
 async fn download_and_decompress_model(
-    url:String,expected_hash:Option<String>,expected_compressed_hash:Option<String>
+    app:tauri::AppHandle,url:String,expected_hash:Option<String>,expected_compressed_hash:Option<String>,max_output_bytes:Option<u64>,request_id:String
 )->Result<tauri::ipc::Response,String>{
-    let transfer=Arc::clone(&MODEL_TRANSFER).try_lock_owned().map_err(|_|"Another translation model is being downloaded.")?;
+    let admission=admit_gui_mutation(&app)?;
+    let output_limit=max_output_bytes.unwrap_or(MODEL_DECOMPRESSED_LIMIT).min(MODEL_DECOMPRESSED_LIMIT);
+    if output_limit==0{return Err("Translation pipeline budget exhausted.".into());}
+    let lease=MODEL_REQUESTS.start(request_id)?;
+    let flag=lease.flag.clone();
+    let _cancel_on_drop=request_registry::CancelOnDrop(flag.clone());
     let url=parse_https_url(&url,"Invalid translation model URL.")?;
     if !model_url_allowed(&url){return Err("Only the configured Mozilla model CDN is supported.".into());}
     let expected=normalize_expected_sha256(expected_hash)?;
@@ -197,20 +225,21 @@ async fn download_and_decompress_model(
         .redirect(reqwest::redirect::Policy::custom(|attempt|{
             if attempt.previous().len()<5&&model_url_allowed(attempt.url()){attempt.follow()}else{attempt.stop()}
         })).build().map_err(|e|e.to_string())?;
-    let mut response=client.get(url).send().await.map_err(|e|e.without_url().to_string())?;
+    let mut response=model_io(client.get(url).send(),&flag).await?;
     if !response.status().is_success(){return Err(format!("Model download HTTP {}",response.status()));}
     if response.content_length().is_some_and(|n|n>MODEL_COMPRESSED_LIMIT){return Err("Translation model exceeds download budget.".into());}
     let mut compressed=Vec::new();
-    while let Some(chunk)=response.chunk().await.map_err(|e|e.without_url().to_string())?{
+    while let Some(chunk)=model_io(response.chunk(),&flag).await?{
         if compressed.len() as u64+chunk.len() as u64>MODEL_COMPRESSED_LIMIT{return Err("Translation model exceeds download budget.".into());}
         compressed.extend_from_slice(&chunk);
     }
     // Move the lease into the worker: dropping the IPC future must not allow
     // overlapping decompression after the previous worker has already started.
     let bytes=tauri::async_runtime::spawn_blocking(move||{
-        let _transfer=transfer;
-        decode_translation_model(&compressed,expected.as_deref(),compressed_hash.as_deref(),MODEL_DECOMPRESSED_LIMIT)
+        let _admission=admission;
+        decode_translation_model(&compressed,expected.as_deref(),compressed_hash.as_deref(),output_limit,&lease.flag)
     }).await.map_err(|_|"Translation model worker failed.".to_owned())??;
+    check_model_cancel(&flag)?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -222,14 +251,17 @@ mod translation_model_tests{
         for url in ["http://firefox-settings-attachments.cdn.mozilla.net/model","https://firefox-settings-attachments.cdn.mozilla.net.evil.example/model","https://firefox-settings-attachments.cdn.mozilla.net:444/model","https://user@firefox-settings-attachments.cdn.mozilla.net/model"]{
             assert!(!model_url_allowed(&reqwest::Url::parse(url).unwrap()));
         }
+        let flag=AtomicBool::new(false);
         let plain=b"test model bytes";
         let packed=zstd::stream::encode_all(&plain[..],1).unwrap();
         let plain_hash=format!("{:x}",Sha256::digest(plain));
         let packed_hash=format!("{:x}",Sha256::digest(&packed));
-        assert_eq!(decode_translation_model(&packed,Some(&plain_hash),Some(&packed_hash),64).unwrap().as_slice(),&plain[..]);
-        assert!(decode_translation_model(&packed,Some(&plain_hash),None,2).is_err());
-        assert!(decode_translation_model(&packed,Some(&packed_hash),None,64).is_err());
-        assert!(decode_translation_model(&packed,None,Some(&plain_hash),64).is_err());
+        assert_eq!(decode_translation_model(&packed,Some(&plain_hash),Some(&packed_hash),64,&flag).unwrap().as_slice(),&plain[..]);
+        assert!(decode_translation_model(&packed,Some(&plain_hash),None,2,&flag).is_err());
+        assert!(decode_translation_model(&packed,Some(&packed_hash),None,64,&flag).is_err());
+        assert!(decode_translation_model(&packed,None,Some(&plain_hash),64,&flag).is_err());
+        flag.store(true,Ordering::Release);
+        assert!(decode_translation_model(&packed,Some(&plain_hash),Some(&packed_hash),64,&flag).unwrap_err().contains("cancelled"));
     }
 }
 
@@ -242,6 +274,7 @@ pub fn run() {
         .manage(github::ApiTokenState::default())
         .manage(provider_http::PageCache::default())
         .manage(provider_http::SearchRequests::default())
+        .manage(provider_http::MetadataRequests::default())
         .manage(shared_catalog::CatalogFetch::default())
         .manage(deep_link::PendingDeepLinks::default())
         .manage(WindowLifecycle::default())
@@ -249,7 +282,8 @@ pub fn run() {
             // Raw process arguments are the sole delivery path for secondary instances.
             // OS URL events are consumed separately on macOS, where the plugin does
             // not translate argv into URL events.
-            deep_link::handle_urls(app, &argv.into_iter().skip(1).collect::<Vec<_>>());
+            if argv.iter().skip(1).any(|arg|arg=="--safe-appearance"){enable_safe_appearance(app);}
+            deep_link::handle_args(app, &argv.into_iter().skip(1).collect::<Vec<_>>());
             show_main_window(app);
         }))
         .plugin(tauri_plugin_deep_link::init())
@@ -277,21 +311,55 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested{api,..}=event{
                 let app=window.app_handle();
                 let state=app.state::<WindowLifecycle>();
-                if !state.background.load(Ordering::Acquire){return;}
+                if !state.background.load(Ordering::Acquire){
+                    api.prevent_close();
+                    request_gui_exit(app);
+                    return;
+                }
                 // Do not trap the main window when a tray cannot be shown.
                 let available=app.tray_by_id("main").is_some_and(|tray|tray.set_visible(true).is_ok());
-                if !available{state.background.store(false,Ordering::Release);return;}
+                if !available{state.background.store(false,Ordering::Release);api.prevent_close();request_gui_exit(app);return;}
                 if window.hide().is_ok(){
                     api.prevent_close();
                     #[cfg(target_os="macos")]
                     let _=app.set_dock_visibility(false);
+                }else{
+                    state.background.store(false,Ordering::Release);
+                    api.prevent_close();
+                    request_gui_exit(app);
                 }
             }
         })
         .setup(|app| {
             let dir=app.path().app_config_dir()?;
-            let lease=external_store::CatalogLease::acquire(&dir).map_err(std::io::Error::other)?;
+            #[cfg(windows)]
+            let lease={
+                use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW,MB_OK,MB_ICONWARNING,MB_RETRYCANCEL,IDRETRY};
+                let title:Vec<u16>="Updainium".encode_utf16().chain(Some(0)).collect();
+                let mut retries=0;
+                loop{
+                    match external_store::CatalogLease::acquire_wait(&dir,Duration::from_secs(10)){
+                        Ok(lease)=>break lease,
+                        Err(error) if error==external_store::CATALOG_BUSY=>{
+                            let message=if retries<2{"Another Updainium process is using the catalog. Let its installation or update finish, then choose Retry. Cancel closes only this launch."}else{"The catalog is still busy. Reopen Updainium after the active operation finishes. No operation was interrupted."};
+                            let wide:Vec<u16>=message.encode_utf16().chain(Some(0)).collect();
+                            let result=unsafe{MessageBoxW(std::ptr::null_mut(),wide.as_ptr(),title.as_ptr(),MB_ICONWARNING|if retries<2{MB_RETRYCANCEL}else{MB_OK})};
+                            if retries<2&&result==IDRETRY{retries+=1;continue;}
+                            return Err(std::io::Error::other(message).into());
+                        }
+                        Err(error)=>{
+                            let wide:Vec<u16>=error.encode_utf16().chain(Some(0)).collect();
+                            unsafe{MessageBoxW(std::ptr::null_mut(),wide.as_ptr(),title.as_ptr(),MB_OK|MB_ICONWARNING);}
+                            return Err(std::io::Error::other(error).into());
+                        }
+                    }
+                }
+            };
+            #[cfg(not(windows))]
+            let lease=external_store::CatalogLease::acquire_wait(&dir,Duration::from_secs(10)).map_err(|error|std::io::Error::other(if error==external_store::CATALOG_BUSY{"Another Updainium process is using the catalog. Reopen after the active operation finishes.".to_owned()}else{error}))?;
+            appearance::recover_pending(&dir).map_err(std::io::Error::other)?;
             app.manage(lease);
+            if std::env::args_os().skip(1).any(|arg|arg==std::ffi::OsStr::new("--safe-appearance")){enable_safe_appearance(app.handle());}
             #[cfg(target_os = "macos")]
             {
                 let menu = Menu::default(app.handle())?;
@@ -312,7 +380,7 @@ pub fn run() {
                     .unwrap_or_default().into_iter().map(|url| url.to_string()).collect();
                 deep_link::handle_urls(app.handle(), &startup_urls);
             }
-            deep_link::handle_urls(app.handle(), &std::env::args_os().skip(1).filter_map(|arg| arg.into_string().ok()).collect::<Vec<_>>());
+            deep_link::handle_args(app.handle(), &std::env::args_os().skip(1).filter_map(|arg| arg.into_string().ok()).collect::<Vec<_>>());
 
             // A missing tray host is not a reason to crash the desktop app.
             let tray_result=(||->Result<(),Box<dyn std::error::Error>>{
@@ -338,11 +406,12 @@ pub fn run() {
                 None::<&str>,
             )?;
             let open = MenuItem::with_id(app, "open", "Open Updainium", true, None::<&str>)?;
+            let safe_appearance = MenuItem::with_id(app, "safe-appearance", "Recover default appearance (this session)", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let separator = PredefinedMenuItem::separator(app)?;
             let menu = Menu::with_items(
                 app,
-                &[&status, &show_updates, &check_now, &separator, &open, &quit],
+                &[&status, &show_updates, &check_now, &separator, &open, &safe_appearance, &quit],
             )?;
             let icon = app.default_window_icon().cloned()
                 .ok_or_else(||std::io::Error::other("Default tray icon is unavailable."))?;
@@ -355,13 +424,14 @@ pub fn run() {
                     "open" => show_main_window(app),
                     "show-updates" => {
                         show_main_window(app);
-                        let _ = app.emit("tray-show-updates", ());
+                        deep_link::enqueue_tray_action(app,external::Kind::Review);
                     }
                     "check-now" => {
                         show_main_window(app);
-                        let _ = app.emit("tray-check-updates", ());
+                        deep_link::enqueue_tray_action(app,external::Kind::Refresh);
                     }
-                    "quit" => app.exit(0),
+                    "safe-appearance" => {enable_safe_appearance(app);show_main_window(app);}
+                    "quit" => request_gui_exit(app),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -390,6 +460,7 @@ pub fn run() {
             package_managers::execute_package_action,
             package_managers::pending_package_action,
             package_managers::acknowledge_package_action,
+            package_managers::finish_verified_package_action,
             package_managers::extension::package_adapter_preview,
             package_managers::extension::package_adapter_register,
             package_managers::extension::package_adapter_list,
@@ -403,6 +474,9 @@ pub fn run() {
             read_settings_snapshot,
             appearance::read_appearance_files,
             plugin_import::plugin_install_local,
+            plugin_import::plugin_read_source,
+            safe_appearance_enabled,
+            complete_gui_exit,
             theme_manager::theme_state,
             theme_manager::theme_pick_import,
             theme_manager::theme_install_css,
@@ -415,6 +489,7 @@ pub fn run() {
             recover_settings,
             write_settings_atomic,
             download_and_decompress_model,
+            cancel_translation_model,
             backup::export_settings_file,
             backup::export_catalog_file,
             backup::import_settings_file,
@@ -474,6 +549,7 @@ pub fn run() {
             shared_catalog::accept_shared_catalog,
             provider_http::search_github_repositories,
             provider_http::cancel_github_repository_search,
+            provider_http::cancel_metadata_request,
             fetch_repository_icon,
             open_cached_installer,
             review_historical_release,
@@ -491,6 +567,7 @@ pub fn run() {
             shortcuts::shortcut_locations,
             shortcuts::shortcut_status,
             shortcuts::shortcut_apply,
+            shortcuts::shortcut_startup_review,
             shortcuts::leftover_scan,
             shortcuts::leftover_remove,
             installer_location::inspect_installer_location,
@@ -507,6 +584,7 @@ pub fn run() {
             portable::portable_validate_root,
             portable::portable_self_info,
             self_update::start_portable_self_update,
+            self_update::confirm_self_update_ready,
             portable::portable_state,
             portable::portable_install,
             portable::portable_rollback,
@@ -524,8 +602,114 @@ pub fn run() {
             storage::cache_cleanup_selected
         ])
         .manage(DownloadsState::default())
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app,event|{
+            if let tauri::RunEvent::ExitRequested{api,..}=event{
+                let state=app.state::<WindowLifecycle>();
+                let request=state.exit_request.load(Ordering::Acquire);
+                if request&EXIT_APPROVED!=0{
+                    let id=request&!EXIT_APPROVED;
+                    let closed=state.mutations.close_if_idle();
+                    let blocker=if closed{shutdown_blocker(app)}else{Some("frontend")};
+                    if let Some(reason)=blocker{
+                        api.prevent_exit();
+                        if closed{state.mutations.reopen();}
+                        if state.exit_request.compare_exchange(request,0,Ordering::AcqRel,Ordering::Acquire).is_ok(){
+                            discard_exit_update(&state,id);
+                            report_blocked_exit(app,reason,Some(id));
+                        }
+                    }else if let Err(error)=launch_exit_update(&state,id){
+                        api.prevent_exit();
+                        state.mutations.reopen();
+                        let _=state.exit_request.compare_exchange(request,0,Ordering::AcqRel,Ordering::Acquire);
+                        eprintln!("Self-update launch refused: {error}");
+                        report_blocked_exit(app,"selfUpdate",Some(id));
+                    }
+                }else{
+                    api.prevent_exit();
+                    request_gui_exit(app);
+                }
+            }
+        });
+}
+
+// Shared guard for window close, tray Quit and runtime exit events. The
+// transfer guard is released before asking the event loop to exit.
+fn shutdown_blocker(app:&tauri::AppHandle)->Option<&'static str>{
+    let state=app.state::<DownloadsState>();
+    let Ok(_transfer)=state.transfer.try_lock()else{return Some("transfer");};
+    if package_managers::native_action_active(){return Some("native");}
+    if startup::internal_operation_active(){return Some("startup");}
+    if SETTINGS_TRANSACTION.try_lock().is_err(){return Some("settings");}
+    None
+}
+// Pending and approved are phases of the same request, not separate atomics.
+// Keep the request reserved until the event loop consumes the approval.
+const EXIT_APPROVED:u64=1<<63;
+fn report_blocked_exit(app:&tauri::AppHandle,reason:&'static str,request:Option<u64>){
+    show_main_window(app);
+    let _=app.emit("shutdown-blocked",serde_json::json!({"reason":reason,"requestId":request.map(|id|id.to_string())}));
+}
+fn discard_exit_update(state:&WindowLifecycle,id:u64){
+    if let Ok(mut pending)=state.exit_update.lock(){
+        if pending.as_ref().is_some_and(|(owner,_)|*owner==id){pending.take();}
+    }
+}
+fn launch_exit_update(state:&WindowLifecycle,id:u64)->Result<(),String>{
+    let mut pending=state.exit_update.lock().map_err(|_|"Self-update shutdown state unavailable.")?;
+    match pending.take(){
+        Some((owner,update)) if owner==id=>update.launch(),
+        Some(other)=>{*pending=Some(other);Err("Self-update belongs to another exit request.".into())},
+        None=>Ok(()),
+    }
+}
+fn request_gui_exit(app:&tauri::AppHandle){
+    let _=request_gui_exit_with(app,None);
+}
+fn request_gui_exit_with(app:&tauri::AppHandle,update:Option<self_update::PreparedExit>)->Result<(),String>{
+    let state=app.state::<WindowLifecycle>();
+    if state.exit_request.load(Ordering::Acquire)!=0{return Err("Another shutdown request is active.".into());}
+    if let Some(reason)=shutdown_blocker(app){report_blocked_exit(app,reason,None);return Err(format!("Shutdown blocked: {reason}"));}
+    let id=state.exit_sequence.fetch_add(1,Ordering::AcqRel).wrapping_add(1)&!EXIT_APPROVED;
+    let id=id.max(1);
+    {
+        let mut pending=state.exit_update.lock().map_err(|_|"Self-update shutdown state unavailable.")?;
+        state.exit_request.compare_exchange(0,id,Ordering::AcqRel,Ordering::Acquire).map_err(|_|"Another shutdown request is active.")?;
+        *pending=update.map(|prepared|(id,prepared));
+    }
+    if app.emit("shutdown-request",id.to_string()).is_err(){
+        let _=state.exit_request.compare_exchange(id,0,Ordering::AcqRel,Ordering::Acquire);
+        discard_exit_update(&state,id);
+        report_blocked_exit(app,"frontend",Some(id));return Err("Could not request safe shutdown.".into());
+    }
+    let handle=app.clone();
+    tauri::async_runtime::spawn(async move{
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let state=handle.state::<WindowLifecycle>();
+        if state.exit_request.compare_exchange(id,0,Ordering::AcqRel,Ordering::Acquire).is_ok(){
+            discard_exit_update(&state,id);
+            report_blocked_exit(&handle,"timeout",Some(id));
+        }
+    });
+    Ok(())
+}
+#[tauri::command]
+fn complete_gui_exit(app:tauri::AppHandle,request_id:String,reason:Option<String>)->Result<bool,String>{
+    let id=request_id.parse::<u64>().map_err(|_|"Invalid shutdown request.")?;
+    let state=app.state::<WindowLifecycle>();
+    if id==0||id&EXIT_APPROVED!=0||state.exit_request.load(Ordering::Acquire)!=id{
+        return Err("The shutdown request expired or was superseded.".into());
+    }
+    let veto=reason.as_deref().map(|reason|match reason{"draft"=>"draft","busy"=>"frontend","settings"=>"settings","timeout"=>"timeout",_=>"frontend"}).or_else(||shutdown_blocker(&app));
+    if let Some(reason)=veto{
+        state.exit_request.compare_exchange(id,0,Ordering::AcqRel,Ordering::Acquire).map_err(|_|"The shutdown request expired or was superseded.")?;
+        discard_exit_update(&state,id);
+        report_blocked_exit(&app,reason,Some(id));return Ok(false);
+    }
+    state.exit_request.compare_exchange(id,id|EXIT_APPROVED,Ordering::AcqRel,Ordering::Acquire).map_err(|_|"The shutdown request expired or was superseded.")?;
+    app.exit(0);
+    Ok(true)
 }
 
 // Keep the verified file handle alive through the open request. On Windows it denies
@@ -596,7 +780,10 @@ async fn verify_cached_release_signature(app:tauri::AppHandle,path:String,url:St
 
 #[tauri::command]
 async fn open_cached_installer(app: tauri::AppHandle, path: String, sha256: String, source_id:String,source_url:String,version:String,asset_url:String,file_name:String,expected_sha256:Option<String>,historical:Option<bool>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move||open_cached_installer_inner(app,path,sha256,source_id,source_url,version,asset_url,file_name,expected_sha256,historical.unwrap_or(false)))
+    tauri::async_runtime::spawn_blocking(move||{
+        let _admission=admit_gui_mutation(&app)?;
+        open_cached_installer_inner(app,path,sha256,source_id,source_url,version,asset_url,file_name,expected_sha256,historical.unwrap_or(false))
+    })
         .await.map_err(|_|"Installer launch worker failed.".to_owned())?
 }
 
@@ -827,6 +1014,7 @@ fn strip_appdir_environment(command: &mut Command) {
 #[tauri::command]
 async fn open_in_editor(app:tauri::AppHandle,path:String)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
         let requested=Path::new(&path);
         let name=requested.file_name().and_then(|v|v.to_str()).ok_or("Invalid editor file.")?;
         if !matches!(name,"settings.json"|"keymap.json"|"styles.css"|"init.js"|"theme"){return Err("Only Updainium configuration files can be opened in the editor.".into());}
@@ -917,12 +1105,13 @@ static SETTINGS_TRANSACTION:std::sync::Mutex<()>=std::sync::Mutex::new(());
 async fn recover_settings(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>) -> Result<Option<String>, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=admit_gui_mutation(&app)?;
         let state=app.state::<DownloadsState>();
         let _transfer=state.transfer.try_lock().map_err(|_|"An installation or transfer is active; recovery is blocked.")?;
         let _transaction=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
         package_managers::require_native_idle(&dir)?;
         external_store::require_revision(&dir,&expected_revision)?;
-        let result=appearance::with_appearance(&dir,appearance,||external_store::recover_settings_checked(&dir,&content,&expected_revision));
+        let result=appearance::with_appearance_checked(&dir,appearance,&expected_revision,&content,||external_store::recover_settings_checked(&dir,&content,&expected_revision));
         if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}
         result
     })
@@ -933,12 +1122,13 @@ async fn recover_settings(app: tauri::AppHandle, content: String,expected_revisi
 async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>,restoring_backup:Option<bool>) -> Result<String, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=admit_gui_mutation(&app)?;
         let state=app.state::<DownloadsState>();
         let _transfer=if restoring_backup==Some(true){Some(state.transfer.try_lock().map_err(|_|"An installation or transfer is active; backup restore is blocked.")?)}else{None};
         let _transaction=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
         if restoring_backup==Some(true){package_managers::require_native_idle(&dir)?;}
         external_store::require_revision(&dir,&expected_revision)?;
-        let result=appearance::with_appearance(&dir,appearance,||external_store::write_settings_checked(&dir,&content,&expected_revision));
+        let result=appearance::with_appearance_checked(&dir,appearance,&expected_revision,&content,||external_store::write_settings_checked(&dir,&content,&expected_revision));
         if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}
         result
     })
@@ -947,7 +1137,25 @@ async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_r
 
 struct TrayStatusItem(MenuItem<tauri::Wry>);
 #[derive(Default)]
-struct WindowLifecycle{background:AtomicBool,shown:AtomicBool}
+struct WindowLifecycle{
+    background:AtomicBool,shown:AtomicBool,safe_appearance:AtomicBool,
+    exit_sequence:AtomicU64,exit_request:AtomicU64,
+    mutations:shutdown_gate::MutationGate,
+    exit_update:std::sync::Mutex<Option<(u64,self_update::PreparedExit)>>,
+}
+
+pub(crate) fn admit_gui_mutation(app:&tauri::AppHandle)->Result<shutdown_gate::MutationLease,String>{
+    app.state::<WindowLifecycle>().mutations.admit()
+}
+
+fn enable_safe_appearance(app:&tauri::AppHandle){
+    app.state::<WindowLifecycle>().safe_appearance.store(true,Ordering::Release);
+    let _=app.emit("safe-appearance-enabled",());
+}
+#[tauri::command]
+fn safe_appearance_enabled(app:tauri::AppHandle)->bool{
+    app.state::<WindowLifecycle>().safe_appearance.load(Ordering::Acquire)
+}
 
 #[tauri::command]
 fn set_tray_update_status(app:tauri::AppHandle,count:usize)->Result<(),String>{
@@ -1011,8 +1219,9 @@ async fn fetch_release_metadata(
     private_access: Option<private_provider::PrivateAccess>,
     token_state: tauri::State<'_, github::ApiTokenState>,
     cache: tauri::State<'_, provider_http::PageCache>,
+    request_id:Option<String>,requests:tauri::State<'_,provider_http::MetadataRequests>,
 ) -> Result<serde_json::Value, String> {
-    provider_http::fetch_page(&cache, &token_state, api_urls, provider_http::Mode::PublicTracking,private_access)
+    requests.run(request_id,provider_http::fetch_page(&cache, &token_state, api_urls, provider_http::Mode::PublicTracking,private_access))
         .await.map(|page| page.payload)
 }
 
@@ -1149,6 +1358,7 @@ pub(crate) fn validate_identifier(identifier: &str) -> Result<(), String> {
 async fn uninstall_app(app:tauri::AppHandle,identifier: String) -> Result<(), String> {
     validate_identifier(&identifier)?;
     tauri::async_runtime::spawn_blocking(move||{
+        let _admission=admit_gui_mutation(&app)?;
         let state=app.state::<DownloadsState>();
         let _transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
@@ -1326,6 +1536,7 @@ fn review_prefetch_cache(directory:&Path,name:&str,expected:&str,deadline:std::t
 
 #[tauri::command]
 async fn prefetch_release_asset(app: tauri::AppHandle, url: String, file_name: String, expected_sha256: String, source_id: String, private_access: Option<private_provider::PrivateAccess>) -> Result<DownloadedAsset, String> {
+    let _admission=crate::admit_gui_mutation(&app)?;
     let state = app.state::<DownloadsState>();
     let _transfer = state.transfer.try_lock().map_err(|_| "Another download is active.")?;
     let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
@@ -1542,7 +1753,9 @@ fn write_download_meta_file(path:&Path,meta:&DownloadMeta)->Result<(),String>{
         file.write_all(&content).map_err(|e|e.to_string())?;
         file.sync_all().map_err(|e|e.to_string())?;
         drop(file);
-        external_store::replace_file(&tmp,&path).map_err(|e|e.to_string())
+        external_store::replace_file(&tmp,&path).map_err(|e|e.to_string())?;
+        #[cfg(unix)]fs::File::open(path.parent().ok_or("Download metadata directory unavailable.")?).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
+        Ok(())
     })();
     if result.is_err(){let _=fs::remove_file(&tmp);}
     result
@@ -1594,6 +1807,7 @@ async fn download_release_asset_resilient(
     historical:Option<bool>,
     reviewed_version:Option<String>,
 ) -> Result<DownloadedAsset, String> {
+    let _admission=admit_gui_mutation(&app)?;
     let max_retries = max_retries.unwrap_or(5).clamp(1,5);
     let parsed_url = parse_https_url(&url, "The download must come from an HTTPS source.")?;
     let expected_sha256 = normalize_expected_sha256(expected_sha256)?;
@@ -1609,6 +1823,7 @@ async fn download_release_asset_resilient(
             cancelled: Arc::new(AtomicBool::new(false)),
             paused: Arc::new(AtomicBool::new(false)),
             sequence:Arc::new(AtomicU64::new(0)),
+            clock:Arc::new(std::sync::Mutex::new(download_budget::ActiveClock::new(std::time::Instant::now()))),
         };
         downloads.clear();
         downloads.insert(download_id.clone(), new_control.clone());
@@ -1629,7 +1844,7 @@ async fn download_release_asset_resilient(
         }
         if historical{
             let version=reviewed_version.as_deref().ok_or("Missing exact historical tag.")?;
-            let proof=transfer_or_cancel(&control,tokio::time::timeout(Duration::from_secs(90),release_native::historical_proof(&row,version,&url,&file_name,expected_sha256.as_deref(),app.state::<provider_http::PageCache>().inner(),app.state::<github::ApiTokenState>().inner()))).await.ok_or("Download cancelled")?.map_err(|_|"Historical release verification timed out.")??;
+            let proof=download_control::budgeted_transfer(&control,tokio::time::timeout(Duration::from_secs(90),release_native::historical_proof(&row,version,&url,&file_name,expected_sha256.as_deref(),app.state::<provider_http::PageCache>().inner(),app.state::<github::ApiTokenState>().inner()))).await?.ok_or("Download cancelled")?.map_err(|_|"Historical release verification timed out.")??;
             let latest=tracked_authority::source(&config,id)?;
             require_reviewed_release(&latest,version,&url,&file_name,expected_sha256.as_deref(),Some(&proof))?;
         }else{
@@ -1654,7 +1869,7 @@ async fn download_release_asset_resilient(
     };
     if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
     let private_scope=access.as_ref().map(private_provider::Scope::from_access).transpose()?;
-    let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed_url)?;Some(transfer_or_cancel(&control,scope.credential(app.state::<github::ApiTokenState>().inner())).await.ok_or("Download cancelled")??)}else{None};
+    let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed_url)?;Some(download_control::budgeted_transfer(&control,scope.credential(app.state::<github::ApiTokenState>().inner())).await?.ok_or("Download cancelled")??)}else{None};
     while control.paused.load(Ordering::SeqCst)&&!control.cancelled.load(Ordering::SeqCst){tokio::time::sleep(Duration::from_millis(200)).await;}
     if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
     if let Some(expected) = expected_sha256.as_deref() {
@@ -1685,12 +1900,30 @@ async fn download_release_asset_resilient(
 
     let destination = directory.join(&safe_name);
     let temporary = partial_path(&directory,&safe_name);
+    let (review_dir,review_partial)=(directory.clone(),temporary.clone());
+    let file_limit=tauri::async_runtime::spawn_blocking(move||download_budget::file_limit(&review_dir,&review_partial)).await.map_err(|_|"Installer cache budget review failed.")??;
 
     for path in [&temporary,&destination,&meta_path_for(&directory,&safe_name),&partial_meta_path(&directory,&safe_name)] {
         match fs::symlink_metadata(path) {
             Ok(_) => check_regular_file(path)?,
             Err(e) if e.kind()==std::io::ErrorKind::NotFound => (),
             Err(e) => return Err(e.to_string()),
+        }
+    }
+    // A committed digest in partial metadata is publication intent, not
+    // publisher verification. Recover only the exact current source/cache key.
+    if missing(&temporary)&&source_id.is_some(){
+        if let Some(meta)=read_download_meta(&partial_meta_path(&directory,&safe_name)){
+            if meta.source_id==source_id&&meta.sha256.as_deref().is_some_and(|hash|hash.len()==64&&hash.bytes().all(|b|b.is_ascii_hexdigit())&&expected_sha256.as_deref().is_none_or(|expected|expected==hash)){
+                let (hash_path,hash_control,received)=(destination.clone(),control.clone(),meta.received);
+                let observed=tauri::async_runtime::spawn_blocking(move||controlled_digest(&hash_path,Some(received),&hash_control)).await.map_err(|_|"Cache recovery worker failed.")?;
+                if !transfer_ready(&control).await{return Err("Download cancelled".into());}
+                if let Ok(review)=observed{if meta.sha256.as_deref()==Some(review.digest.as_str()){
+                    review.recheck(&destination)?;save_download_meta(&directory,&safe_name,&meta)?;remove_partial_meta(&directory,&safe_name);
+                    #[cfg(unix)]if has_appimage_extension(&destination){ensure_executable(&destination)?;}
+                    return Ok(DownloadedAsset{path:destination.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:review.digest,verified:expected_sha256.is_some()});
+                }}
+            }
         }
     }
     let mut received: u64 = 0;
@@ -1707,12 +1940,14 @@ async fn download_release_asset_resilient(
         etag = meta.etag.filter(|v|is_strong_etag(v));
         last_modified = meta.last_modified.filter(|v|httpdate::parse_http_date(v).is_ok());
     }
+    download_budget::check_size(file_limit,received,None)?;
     if received > 0 && etag.is_none() && last_modified.is_none() { received = 0; }
     if received > 0 { drop(open_partial(&temporary,received,true)?); }
 
     let mut attempt = 0;
 
     loop {
+        control.check_budget()?;
         if attempt >= max_retries { return Err("Download retry budget exhausted.".into()); }
         if control.cancelled.load(Ordering::SeqCst) {
             cleanup_partial(&directory, &safe_name);
@@ -1747,13 +1982,13 @@ async fn download_release_asset_resilient(
             // Authentication failures or ambiguous redirects are never retried anonymously.
             let range=(received>0).then(||format!("bytes={received}-"));
             let validator=if received>0{etag.clone().or_else(||last_modified.clone())}else{None};
-            match transfer_or_cancel(&control,private_provider::download(scope,credential,parsed_url.clone(),&file_name,range,validator)).await{
+            match download_control::budgeted_transfer(&control,private_provider::download(scope,credential,parsed_url.clone(),&file_name,range,validator)).await?{
                 Some(Ok(response))=>Ok(response),
                 Some(Err(private_provider::DownloadError::Transient(message)))=>Err(message),
                 Some(Err(private_provider::DownloadError::Rejected(message)))=>return Err(message),
                 None=>{cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
             }
-        }else{match transfer_or_cancel(&control,request.send()).await{
+        }else{match download_control::budgeted_transfer(&control,request.send()).await?{
             Some(result)=>result.map_err(|error|error.without_url().to_string()),
             None=>{cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
         }};
@@ -1767,7 +2002,7 @@ async fn download_release_asset_resilient(
                 }
                 let delay = backoff_delay(attempt);
                 emit_download_progress(&app, &download_id, "downloading", received, None);
-                if transfer_or_cancel(&control,tokio::time::sleep(delay)).await.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
+                if download_control::budgeted_transfer(&control,tokio::time::sleep(delay)).await?.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
                 continue;
             }
         };
@@ -1797,7 +2032,7 @@ async fn download_release_asset_resilient(
                     }
                     let delay = backoff_delay(attempt);
                     emit_download_progress(&app, &download_id, "downloading", received, total);
-                    if transfer_or_cancel(&control,tokio::time::sleep(delay)).await.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
+                    if download_control::budgeted_transfer(&control,tokio::time::sleep(delay)).await?.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
                     continue;
                 }
             }
@@ -1826,6 +2061,7 @@ async fn download_release_asset_resilient(
             }
             Some(full_size)
         } else {total};
+        download_budget::check_size(file_limit,if status==reqwest::StatusCode::PARTIAL_CONTENT{received}else{0},expected_total)?;
         let mut file: fs::File = if status == reqwest::StatusCode::PARTIAL_CONTENT {
             open_partial(&temporary,received,false)?
         } else {
@@ -1845,7 +2081,7 @@ async fn download_release_asset_resilient(
         let mut interrupted = false;
         loop {
             if !transfer_ready(&control).await{download_cancelled=true;break;}
-            let chunk = match transfer_or_cancel(&control,response.chunk()).await {
+            let chunk = match download_control::budgeted_transfer(&control,response.chunk()).await? {
                 Some(Ok(Some(chunk)))=>chunk,Some(Ok(None))=>break,Some(Err(_))=>{interrupted=true;break;},
                 None=>{download_cancelled=true;break;}
             };
@@ -1866,15 +2102,20 @@ async fn download_release_asset_resilient(
             }
             chunk_received=chunk_received.checked_add(chunk.len() as u64).ok_or("Download size overflow.")?;
             if start_received.checked_add(chunk_received).is_none_or(|bytes|expected_total.is_some_and(|total|bytes>total)){drop(file);cleanup_partial(&directory,&safe_name);return Err("Server exceeded its declared download size.".into());}
-            file.write_all(&chunk).map_err(|error| error.to_string())?;
             let current=start_received+chunk_received;
-            if (response_etag.is_some()||response_last_modified.is_some())&&
-                (current-checkpoint_received>=8*1024*1024||last_checkpoint.elapsed()>=Duration::from_secs(5)){
-                // Flush actual bytes before committing the exact durable offset.
-                file.sync_data().map_err(|e|e.to_string())?;
-                save_partial_meta(&directory,&safe_name,&DownloadMeta{etag:response_etag.clone(),last_modified:response_last_modified.clone(),received:current,source_id:source_id.clone(),sha256:None})?;
-                checkpoint_received=current;last_checkpoint=std::time::Instant::now();
-            }
+            download_budget::check_size(file_limit,current,expected_total)?;
+            control.check_budget()?;
+            let checkpoint=(response_etag.is_some()||response_last_modified.is_some())&&
+                (current-checkpoint_received>=8*1024*1024||last_checkpoint.elapsed()>=Duration::from_secs(5));
+            let (write_dir,write_name)=(directory.clone(),safe_name.clone());
+            let checkpoint_meta=checkpoint.then(||DownloadMeta{etag:response_etag.clone(),last_modified:response_last_modified.clone(),received:current,source_id:source_id.clone(),sha256:None});
+            file=tauri::async_runtime::spawn_blocking(move||->Result<fs::File,String>{
+                download_budget::check_space(&write_dir,chunk.len() as u64)?;
+                file.write_all(&chunk).map_err(|error|error.to_string())?;
+                if let Some(meta)=checkpoint_meta{file.sync_data().map_err(|e|e.to_string())?;save_partial_meta(&write_dir,&write_name,&meta)?;}
+                Ok(file)
+            }).await.map_err(|_|"Download write worker failed.")??;
+            if checkpoint{checkpoint_received=current;last_checkpoint=std::time::Instant::now();}
             if last_emit.elapsed() >= Duration::from_millis(100) {
                 emit_download_progress(
                     &app,
@@ -1887,8 +2128,7 @@ async fn download_release_asset_resilient(
             }
         }
 
-        file.sync_all().map_err(|error| error.to_string())?;
-        drop(file);
+        tauri::async_runtime::spawn_blocking(move||file.sync_all().map_err(|error|error.to_string())).await.map_err(|_|"Download flush worker failed.")??;
 
         if download_cancelled || control.cancelled.load(Ordering::SeqCst) {
             cleanup_partial(&directory, &safe_name);
@@ -1903,7 +2143,7 @@ async fn download_release_asset_resilient(
             if etag.is_none() && last_modified.is_none() { received = 0; }
             save_partial_meta(&directory,&safe_name,&DownloadMeta{etag:etag.clone(),last_modified:last_modified.clone(),received,source_id:source_id.clone(),sha256:None})?;
             if attempt >= max_retries { return Err("Download interrupted after retry budget.".into()); }
-            if transfer_or_cancel(&control,tokio::time::sleep(backoff_delay(attempt))).await.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
+            if download_control::budgeted_transfer(&control,tokio::time::sleep(backoff_delay(attempt))).await?.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
             continue;
         }
         while control.paused.load(Ordering::SeqCst) && !control.cancelled.load(Ordering::SeqCst) { tokio::time::sleep(Duration::from_millis(200)).await; }
@@ -1912,6 +2152,7 @@ async fn download_release_asset_resilient(
         let (hash_path,hash_control)=(temporary.clone(),control.clone());
         let hashed=tauri::async_runtime::spawn_blocking(move||controlled_digest(&hash_path,Some(final_received),&hash_control)).await.map_err(|_|"Download verification worker failed.")?;
         if !transfer_ready(&control).await{cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
+        control.check_budget()?;
         let review=hashed?;
         let sha256=review.digest.clone();
 
@@ -1934,7 +2175,9 @@ async fn download_release_asset_resilient(
         if !transfer_ready(&control).await { cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into()); }
         review.recheck(&temporary)?;
         cache_permissions::validate_directory(&directory)?;
+        save_partial_meta(&directory,&safe_name,&meta)?;
         external_store::replace_file(&temporary,&destination).map_err(|error|error.to_string())?;
+        #[cfg(unix)]fs::File::open(&directory).and_then(|f|f.sync_all()).map_err(|error|error.to_string())?;
         save_download_meta(&directory, &safe_name, &meta)?;
         remove_partial_meta(&directory,&safe_name);
 

@@ -53,7 +53,8 @@ try {
     writeFileSync(stub,'#!/bin/sh\nprintf "%s" "$1" > "$UPDAINIUM_TEST_CAPTURE.tmp"\nmv "$UPDAINIUM_TEST_CAPTURE.tmp" "$UPDAINIUM_TEST_CAPTURE"\n');
     chmodSync(stub,0o700);
     const query="т space + &";
-    execFileSync(exe,["search",query],{env:{...env,UPDAINIUM_GUI:stub,UPDAINIUM_TEST_CAPTURE:capture},timeout:10000});
+    const dispatched=spawnSync(exe,["search",query],{env:{...env,UPDAINIUM_GUI:stub,UPDAINIUM_TEST_CAPTURE:capture},encoding:"utf8",timeout:10000});
+    assert.equal(dispatched.status,5);assert.deepEqual(JSON.parse(dispatched.stdout),{delivery:"dispatched-unconfirmed",operationCompleted:false});
     for(let i=0;i<100&&!existsSync(capture);i++)await new Promise(resolve=>setTimeout(resolve,50));
     assert.ok(existsSync(capture),"GUI stub did not receive the action");
     const uri=new URL(readFileSync(capture,"utf8"));

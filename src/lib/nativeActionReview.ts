@@ -1,6 +1,6 @@
 import {lifecycleAllowed} from "./trackedAuthority.ts";
 import type {TrackedSource} from "./catalog.ts";
-import {nativeActionSupported,nativeInstallAllowed,nativeMutationReady,nativeUpdateAllowed,nativeReviewedVersionValid,packageIdentityKey,validNativeOptions,type NativeActionKind,type PackageIdentity,type NativeOptions} from "./packageIdentity.ts";
+import {nativeRevisionValid,nativeActionSupported,nativeInstallAllowed,nativeMutationReady,nativeUpdateAllowed,nativeReviewedVersionValid,packageIdentityKey,validNativeOptions,type NativeActionKind,type PackageIdentity,type NativeOptions} from "./packageIdentity.ts";
 
 export type NativeObservationState={
   enabled:boolean;
@@ -14,6 +14,8 @@ export type NativeActionReview={
   kind:NativeActionKind;
   expectedInstalled:string|null;
   target?:string;
+  expectedRevision?:string;
+  targetRevision?:string;
   options?:NativeOptions;
   key:string;
 };
@@ -31,11 +33,15 @@ export function reviewNativeAction(source:TrackedSource,state:NativeObservationS
   if(kind==="install"){
     if(installed!==null||!nativeInstallAllowed(source))return;
   }else if(!installed)return;
-  if(kind==="update"&&(!source.releaseCheckSucceeded||!nativeReviewedVersionValid(identity,kind,"target",source.version)||source.version===installed||!nativeUpdateAllowed(identity,source,source.version)))return;
+  const revisionBound=kind==="update"&&["flatpak","snap"].includes(identity.manager);
+  const expectedRevision=revisionBound?source.nativeInstalledRevision:undefined;
+  const targetRevision=revisionBound?source.nativeTargetRevision:undefined;
+  if(revisionBound&&(!nativeRevisionValid(identity.manager,expectedRevision)||!nativeRevisionValid(identity.manager,targetRevision)||expectedRevision===targetRevision))return;
+  if(kind==="update"&&(!source.releaseCheckSucceeded||!nativeReviewedVersionValid(identity,kind,"target",source.version)||(!revisionBound&&source.version===installed)||!nativeUpdateAllowed(identity,source,source.version)))return;
   const target=kind==="update"?source.version:undefined;
   const options=source.nativeOptions?{...source.nativeOptions}:undefined;
-  const key=JSON.stringify([source.id,source.url,packageIdentityKey(identity),kind,installed,target,options??null,source.pinnedVersion??null,source.skippedVersion??null,source.skippedVersions??[],source.updateAuthority??null]);
-  return {sourceId:source.id,identity:{...identity},kind,expectedInstalled:installed,target,options,key};
+  const key=JSON.stringify([source.id,source.url,packageIdentityKey(identity),kind,installed,target,expectedRevision??null,targetRevision??null,options??null,source.pinnedVersion??null,source.skippedVersion??null,source.skippedVersions??[],source.updateAuthority??null]);
+  return {sourceId:source.id,identity:{...identity},kind,expectedInstalled:installed,target,options,...(revisionBound?{expectedRevision,targetRevision}:{}),key};
 }
 export function reviewNativeInstallOrUpdate(source:TrackedSource,state:NativeObservationState):NativeActionReview|undefined{
   return reviewNativeAction(source,state,state.installed===null?"install":"update");

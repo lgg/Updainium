@@ -13,9 +13,9 @@ concurrency:
 
 jobs:
   translate:
-    if: ${{ false }} # Paused until owner approves self-hosted execution
+    if: ${{ false }} # Retired legacy workflow; not part of the Windows portable release pipeline.
     name: Translate README
-    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository

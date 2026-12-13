@@ -3,7 +3,7 @@
  import {confirm} from "@tauri-apps/plugin-dialog";
  import {t} from "./i18n";
  import {refreshThemes,subscribeThemes,installThemeCss,chooseThemeImport,setActiveTheme,uninstallTheme,type ThemeState,type InstalledTheme} from "./themes";
- import {bundledThemes,themePreview} from "./themePreview";
+ import {builtinPalettes,bundledThemes,themePreview} from "./themePreview";
  import RemoteThemeManager from "./RemoteThemeManager.svelte";
  let themeState=$state<ThemeState|null>(null),busy=$state(false),error=$state(""),review=$state<{name:string;css:string;revision?:string}|null>(null);
  let disposed=false;
@@ -17,23 +17,36 @@
    else await setActiveTheme(row.name,row.revision);
    review=null;
  });}
+ async function selectBuiltin(row:typeof builtinPalettes[number]){
+  await run(async()=>{
+   let existing=(await refreshThemes()).themes.find(v=>v.name.toLowerCase()===row.name.toLowerCase());
+   if(existing&&(!existing.valid||existing.css!==row.css))throw Error(t("themes.remoteConflict"));
+   if(!existing)existing=(await installThemeCss(row.name,row.css)).themes.find(v=>v.name===row.name);
+   if(!existing||disposed)throw Error(t("operations.notCompleted"));
+   await setActiveTheme(existing.name,existing.revision);review=null;
+  });
+ }
  async function remove(row:InstalledTheme){await run(async()=>{if(!await confirm(t("themes.uninstallConfirm",{name:row.name}),{title:t("themes.managerTitle")})||disposed)return;await uninstallTheme(row.name,row.revision);if(review?.name===row.name)review=null;});}
 </script>
 <div class="theme-manager">
- <p>{t("themes.activeLabel")}: <strong>{themeState?.active??t("themes.defaultTheme")}</strong></p>
+ {#if themeState}<p>{t("themes.activeLabel")}: <strong>{themeState.active??t("themes.defaultTheme")}</strong></p>{:else if busy}<p role="status">{t("settingsPage.working")}</p>{/if}
+ <div class="actions">
+  <button type="button" disabled={busy||!themeState} aria-pressed={themeState?.active===null} onclick={()=>run(async()=>{await setActiveTheme(null);review=null;})}>{t("themes.defaultTheme")}</button>
+  {#each builtinPalettes as row}<button type="button" disabled={busy||!themeState} aria-pressed={themeState?.active===row.name} onclick={()=>selectBuiltin(row)}>{row.label}</button>{/each}
+ </div>
  {#if error}<p role="alert">{error}</p>{/if}
  {#if themeState?.warning}<p role="alert">{themeState.warning}</p>{/if}
  <div class="actions"><button disabled={busy} onclick={choose}>{t("themes.importCss")}</button><button disabled={busy} onclick={()=>run(async()=>{await setActiveTheme(null);review=null;})}>{t("themes.reset")}</button><button disabled={busy} onclick={refresh}>{t("themes.refresh")}</button></div>
  {#each themeState?.themes??[] as row (row.name)}
  <div class="theme-row"><strong>{row.name}</strong>{#if row.name===themeState?.active}<small>{t("themes.activeSuffix")}</small>{/if}{#if !row.valid}<small>{t("themes.invalidCss")}</small>{/if}<div class="actions"><button disabled={busy||!row.valid} onclick={()=>review=row}>{t("themes.preview")}</button><button disabled={busy} onclick={()=>remove(row)}>{t("themes.remove")}</button></div></div>
- {:else}<p>{t("themes.noneInstalled")}</p>{/each}
+ {:else}{#if themeState}<p>{t("themes.noneInstalled")}</p>{/if}{/each}
  <h3>{t("themes.examples")}</h3>
  <div class="actions">{#each bundledThemes as row}<button disabled={busy||!!themeState?.themes.some(v=>v.name.toLowerCase()===row.name.toLowerCase())} onclick={()=>review=row}>{row.name}</button>{/each}</div>
  {#if review}<div class="review">
  <strong>{review.name}</strong>
- <div class="sample" style:background={palette.bg??"#1e1e2e"} style:color={palette.text??"#cdd6f4"} style:border-color={palette.border??"#585b70"}>
+ {#if Object.keys(palette).length===9}<div class="sample" style:background={palette.bg??"#1e1e2e"} style:color={palette.text??"#cdd6f4"} style:border-color={palette.border??"#585b70"}>
  <div style:background={palette.surface??"#313244"}>{t("themes.sampleTitle")} <span style:color={palette.accent??"#cba6f7"}>●</span></div><p style:color={palette.muted??"#bac2de"}>{t("themes.sampleHint")}</p>
- </div><small>{t("themes.previewHint")}</small><div class="actions"><button disabled={busy} onclick={apply}>{t(review.revision?"themes.apply":"themes.installApply")}</button><button disabled={busy} onclick={()=>review=null}>{t("themes.cancel")}</button></div>
+ </div>{/if}<small>{t("themes.previewHint")}</small><div class="actions"><button disabled={busy} onclick={apply}>{t(review.revision?"themes.apply":"themes.installApply")}</button><button disabled={busy} onclick={()=>review=null}>{t("themes.cancel")}</button></div>
  </div>{/if}
  <RemoteThemeManager state={themeState} busy={busy}/>
 </div>

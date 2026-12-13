@@ -128,6 +128,7 @@ fn uninstall(config:&Path,name:&str,expected:&str)->Result<ThemeState,String>{
 pub(crate) async fn worker<T:Send+'static>(app:tauri::AppHandle,work:impl FnOnce(&Path)->Result<T,String>+Send+'static)->Result<T,String>{
     let dir=app.path().app_config_dir().map_err(|_|"Theme configuration unavailable.")?;
     tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
         let _guard=crate::SETTINGS_TRANSACTION.lock().map_err(|_|"Appearance transaction unavailable.")?;
         fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
         work(&dir)

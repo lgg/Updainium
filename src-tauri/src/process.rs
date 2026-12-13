@@ -250,6 +250,7 @@ pub async fn quit_running_app(
     let own_identifier = app.config().identifier.clone();
     let own_name = app.package_info().name.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=crate::admit_gui_mutation(&app)?;
         let name = validate_process_name(&app_name)?;
         if let Some(identifier) = app_identifier.as_deref() {
             crate::validate_identifier(identifier)?;
@@ -282,6 +283,7 @@ pub async fn open_installed_app(
     let own_identifier = app.config().identifier.clone();
     let own_name = app.package_info().name.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=crate::admit_gui_mutation(&app)?;
         let name = validate_process_name(&app_name)?;
         if let Some(identifier) = app_identifier.as_deref() {
             crate::validate_identifier(identifier)?;
@@ -435,6 +437,18 @@ fn windows_rows_from_output(output: &str) -> Vec<PsProcess> {
         .collect()
 }
 
+#[cfg(any(windows,test))]
+fn strict_windows_rows(output:&str,expected:&str)->Result<Vec<PsProcess>,String>{
+    let mut rows=Vec::new();
+    let mut seen=std::collections::HashSet::new();
+    for line in output.lines().filter(|line|!line.trim().is_empty()){
+        let (pid,path)=line.split_once('|').ok_or("Malformed exact process evidence.")?;
+        let pid=pid.trim().parse::<u32>().map_err(|_|"Malformed exact process identity.")?;
+        if pid==0||!seen.insert(pid)||!path.eq_ignore_ascii_case(expected){return Err("Incomplete or changed exact process evidence.".into());}
+        rows.push((pid,path.to_owned()));
+    }
+    Ok(rows)
+}
 #[cfg_attr(not(test), allow(dead_code))]
 fn windows_exe_basename(path: &str) -> String {
     path.rsplit(['\\', '/'])
@@ -446,6 +460,15 @@ fn windows_exe_basename(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_windows_process_evidence_rejects_missing_or_malformed_paths(){
+        let path=r"C:\Apps\Foo.exe";
+        assert!(strict_windows_rows("",path).unwrap().is_empty());
+        assert_eq!(strict_windows_rows("123|C:\\Apps\\Foo.exe\n",path).unwrap().len(),1);
+        for output in ["123|","bad","0|C:\\Apps\\Foo.exe","123|C:\\Other\\Foo.exe","123|C:\\Apps\\Foo.exe\n123|C:\\Apps\\Foo.exe"]{
+            assert!(strict_windows_rows(output,path).is_err(),"{output}");
+        }
+    }
 
     #[test]
     fn validate_process_name_accepts_display_names() {
@@ -760,14 +783,18 @@ mod platform {
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_str())),
         );
-        let output = command.output().map_err(|error| error.to_string())?;
-        if output.status.success() {
-            Ok(true)
-        } else {
-            Err(format!(
-                "Opening the app failed with status {}.",
-                output.status.code().unwrap_or(-1)
-            ))
+        // Bound only the launch helper; do not kill the application it may
+        // already have handed off to LaunchServices.
+        use std::process::Stdio;
+        let deadline=Instant::now()+Duration::from_secs(15);
+        let mut child=command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|error|error.to_string())?;
+        loop{
+            match child.try_wait(){
+                Ok(Some(status))=>return if status.success(){Ok(true)}else{Err(format!("Opening the app failed with status {}.",status.code().unwrap_or(-1)))},
+                Ok(None) if Instant::now()<deadline=>std::thread::sleep(Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now()))),
+                Ok(None)=>{let _=child.kill();let _=child.wait();return Err("Launch helper timed out; the application may already have opened. Check its state before retrying.".into());},
+                Err(error)=>{let _=child.kill();let _=child.wait();return Err(format!("Launch helper state could not be determined: {error}"));}
+            }
         }
     }
 }
@@ -818,19 +845,45 @@ mod platform {
         run_powershell(&script).map(|stdout| windows_rows_from_output(&stdout))
     }
 
-    fn exact_processes(path:&str,close:bool)->Result<Vec<PsProcess>,String>{
-        let path=powershell_single_quoted(path);
-        let action=if close{"[void]$p.CloseMainWindow();"}else{""};
-        let script=format!("$ErrorActionPreference='Stop';[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false);$expected={path}; Get-Process | ForEach-Object {{ $p=$_; try {{ if($p.Path -and [string]::Equals($p.Path,$expected,[StringComparison]::OrdinalIgnoreCase)){{ {action} \"$($p.Id)|$($p.Path)\" }} }} catch {{}} }}");
+    fn exact_processes(path:&str,close:bool,deadline:Instant)->Result<Vec<PsProcess>,String>{
+        let expected=powershell_single_quoted(path);
+        let action=if close{"foreach($row in $exactRows){ if(-not $row.Process.HasExited){[void]$row.Process.CloseMainWindow()} }"}else{""};
+        let script=format!(r#"
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
+$expected={expected}
+$name=[IO.Path]::GetFileNameWithoutExtension($expected)
+$exactRows=@()
+Get-Process | ForEach-Object {{
+  $p=$_
+  $actual=$null
+  try {{ $actual=$p.Path }} catch {{}}
+  if($actual) {{
+    if([string]::Equals($actual,$expected,[StringComparison]::OrdinalIgnoreCase)) {{
+      $exactRows+=@([PSCustomObject]@{{Process=$p;Path=$actual}})
+    }}
+  }} else {{
+    $candidate=$p.ProcessName
+    $plausible=[string]::Equals($candidate,$name,[StringComparison]::OrdinalIgnoreCase) -or ($candidate.Length -eq 15 -and $name.StartsWith($candidate,[StringComparison]::OrdinalIgnoreCase))
+    if($plausible) {{
+      $exited=$false
+      try {{ $exited=$p.HasExited }} catch {{}}
+      if(-not $exited) {{ throw 'A matching process cannot be inspected; close the application manually.' }}
+    }}
+  }}
+}}
+{action}
+foreach($row in $exactRows) {{ "$($row.Process.Id)|$($row.Path)" }}
+"#);
         let system=std::env::var_os("SystemRoot").map(std::path::PathBuf::from).ok_or("Windows directory unavailable.")?;
         let exe=system.join("System32/WindowsPowerShell/v1.0/powershell.exe");
-        let output=crate::package_managers::query::run(&exe,&["-NoLogo".into(),"-NoProfile".into(),"-NonInteractive".into(),"-Command".into(),script],Instant::now()+Duration::from_secs(10),false,None)?;
-        Ok(windows_rows_from_output(&output))
+        let output=crate::package_managers::query::run(&exe,&["-NoLogo".into(),"-NoProfile".into(),"-NonInteractive".into(),"-Command".into(),script],deadline.min(Instant::now()+Duration::from_secs(10)),false,None)?;
+        strict_windows_rows(&output,path)
     }
 
     pub(super) fn running(process_name: &str,identifier:Option<&str>) -> Result<RunningAppState, String> {
         let rows = match identifier{
-            Some(id)=>exact_processes(&exact_native_launch_path(id)?,false)?,
+            Some(id)=>{let deadline=Instant::now()+Duration::from_secs(10);exact_processes(&exact_native_launch_path(id)?,false,deadline)?},
             None=>running_rows(process_name)?,
         };
         let launch_path = rows
@@ -844,19 +897,16 @@ mod platform {
     }
 
     pub(super) fn quit(identifier: &str) -> Result<bool, String> {
+        let budget=TimeBudget::start();
         let path=exact_native_launch_path(identifier)?;
-        if exact_processes(&path,false)?.is_empty(){return Ok(true);}
-        exact_processes(&path,true)?;
-        let budget = TimeBudget::start();
-        loop {
-            if exact_processes(&path,false)?.is_empty() {
-                return Ok(true);
-            }
-            if budget.expired() {
-                return Ok(false);
-            }
+        if exact_processes(&path,false,budget.deadline)?.is_empty(){return Ok(true);}
+        if budget.expired(){return Ok(false);}
+        exact_processes(&path,true,budget.deadline)?;
+        while !budget.expired(){
+            if exact_processes(&path,false,budget.deadline)?.is_empty(){return Ok(true);}
             std::thread::sleep(next_poll_sleep(&budget));
         }
+        Ok(false)
     }
 
     pub(super) fn open(

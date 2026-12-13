@@ -20,16 +20,23 @@ test("isolated authorization and independently retryable stages remain mandatory
  assert.match(sections.preflight,/--preflight/);
  assert.deepEqual(Object.keys(sections).filter(k=>["preflight","frontend","native","build","package","integration","publish"].includes(k)),["preflight","frontend","native","build","package","integration","publish"]);
  assert.equal((workflow.match(/runs-on: windows-2022/g)??[]).length,7);
- assert.doesNotMatch(workflow,/workflow_dispatch|self-hosted|ubuntu-latest|windows-latest|macos-latest/);
+ assert.doesNotMatch(workflow,/workflow_dispatch/);
+ assert.deepEqual([...workflow.matchAll(/^    runs-on: (.+)$/gm)].map(match=>match[1]),Array(7).fill("windows-2022"));
  assert.equal((workflow.match(/node-version: 24/g)??[]).length,7);
- assert.match(sections.frontend,/needs: preflight/);assert.match(sections.frontend,/--fail-on-warnings/);assert.match(sections.frontend,/npm\.cmd test/);
+ assert.match(sections.frontend,/needs: preflight/);assert.match(sections.frontend,/--fail-on-warnings/);assert.match(sections.frontend,/npm\.cmd run test:coverage/);
+ assert.equal((sections.frontend.match(/npm\.cmd (?:run test:coverage|test\b)/g)||[]).length,1);
  assert.match(sections.native,/needs: preflight/);assert.match(sections.native,/cargo test --locked/);
+ assert.equal((sections.native.match(/cargo test --locked/g)||[]).length,1);
+ assert.match(sections.native,/instrument-coverage/);
+ assert.match(sections.native,/llvm-tools-preview/);
+ assert.match(sections.native,/scripts\/native-coverage\.ps1/);
+ assert.match(sections.native,/native-coverage\.lcov/);
  assert.match(sections.native,/tests\/portable-windows\.ps1 -TransportOnly/);assert.match(sections.native,/tests\/portable-windows\.ps1 -ReclaimOnly/);
  assert.match(sections.build,/needs: \[preflight, frontend, native\]/);
- assert.match(sections.build,/-BuildOnly/);assert.match(sections.build,/stage-raw/);assert.match(sections.build,/actions\/upload-artifact@v4/);
+ assert.match(sections.build,/-BuildOnly/);assert.match(sections.build,/stage-raw/);assert.match(sections.build,/actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/);
  assert.match(sections.package,/needs: \[preflight, build\]/);assert.match(sections.package,/needs\.build\.outputs\.artifact_name/);
  assert.match(sections.package,/check-raw/);assert.match(sections.package,/-BinaryDirectory/);assert.match(sections.package,/-ExpectedGuiSha256/);assert.match(sections.package,/-ExpectedCliSha256/);
- assert.match(sections.package,/seal-package/);assert.match(sections.package,/actions\/upload-artifact@v4/);
+ assert.match(sections.package,/seal-package/);assert.match(sections.package,/actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/);
  assert.match(sections.integration,/needs: \[preflight, package\]/);assert.match(sections.integration,/fail-fast: false/);assert.match(sections.integration,/suite: \[portable, cli, ghost\]/);
  assert.match(sections.integration,/tests\/portable-windows\.ps1 -ExtractorPath/);assert.match(sections.integration,/tests\/external-cli-windows\.ps1 -CliPath/);assert.match(sections.integration,/tests\/ghost-zip-integration\.ps1 -ExtractorPath/);
  assert.equal((sections.integration.match(/check-package/g)??[]).length,2);
@@ -38,14 +45,20 @@ test("isolated authorization and independently retryable stages remain mandatory
   const job=sections[name];
   assert.match(job,/needs\.package\.outputs\.artifact_name/);
   assert.match(job,/VERIFIED_TREE: /);assert.match(job,/VERIFIED_ZIP_SHA256: /);assert.match(job,/VERIFIED_CHECKSUMS_SHA256: /);
-  assert.doesNotMatch(job,/cargo test|npm\.cmd test|package-windows-portable|tauri -- build/);
+  assert.doesNotMatch(job,/cargo test|npm\.cmd (?:test\b|run test:coverage)|package-windows-portable|tauri -- build/);
  }
  assert.equal((workflow.match(/-BuildOnly/g)??[]).length,1);
  assert.equal((workflow.match(/retention-days: 14/g)??[]).length,2);
  assert.equal((workflow.match(/contents: write/g)??[]).length,1);
  assert.doesNotMatch(workflow,/^      (RAW_DIR|PACKAGE_DIR): .*runner\.temp/m,"runner context is only available in steps");
  assert.match(sections.publish,/contents: write/);
- assert.doesNotMatch(workflow,/continue-on-error|if:.*always\(\)/);
+ assert.doesNotMatch(workflow,/continue-on-error/);
+ // Failure diagnostics may be retained, but neither a test/build step nor
+ // publication can run under an unconditional success-bypassing guard.
+ const diagnosticSteps=[...workflow.matchAll(/^      - name: ([^\n]+)\n        if: always\(\)\n        uses: actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n/gm)].map(match=>match[1]);
+ assert.deepEqual(diagnosticSteps,["Retain JavaScript coverage evidence","Retain native coverage and test evidence"]);
+ assert.equal((workflow.match(/always\(\)/g)||[]).length,diagnosticSteps.length);
+ for(const name of ["preflight","build","package","integration","publish"])assert.doesNotMatch(sections[name],/always\(\)|success\(\)\s*\|\|/);
 });
 test("stable release publisher explicitly clears prerelease and verifies latest",()=>{
  const publisher=read("scripts/publish-windows-release.mjs");
@@ -56,6 +69,7 @@ test("stable release publisher explicitly clears prerelease and verifies latest"
  assert.doesNotMatch(publisher,/name:"Updainium 2\.0\.1/);
  const legacy=read(".github/workflows/ci.yml");
  assert.match(legacy,/if: \$\{\{ false \}\} # Retired duplicate Windows build/);
+ assert.equal((legacy.match(/^    if: \$\{\{ false \}\}/gm)??[]).length,3);
 });
 
 test("package, publisher and integration use the same permanent Windows filename",()=>{

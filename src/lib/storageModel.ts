@@ -2,7 +2,7 @@ export type MeasuredSize={bytes:number;files:number;complete:boolean};
 export type StorageApp={sourceId:string;name:string;volume?:string|null;managed?:MeasuredSize|null;rollback?:MeasuredSize|null;nativeMeasured?:MeasuredSize|null;nativeEstimatedBytes?:number|null;integrity?:{checked:number;missing:number;modified:number;complete:boolean}|null;error?:string|null};
 export type StorageInventory={apps:StorageApp[];cancelled:boolean;complete:boolean};
 export const maxCacheCleanupSelection=256;
-export type CacheCandidate={fileName:string;bytes:number;revision:string;interruptedPrefetch?:boolean};
+export type CacheCandidate={fileName:string;bytes:number;revision:string;interruptedPrefetch?:boolean;recoveryKind?:"foregroundPartial"|"orphanPayload"|"orphanMetadata"};
 export type CacheUsage={completedBytes:number;referencedBytes:number;resumableBytes:number;interruptedBytes:number;reclaimableBytes:number;metadataBytes:number;unknownBytes:number;knownFiles:number;unknownFiles:number};
 export type CachePreview={entries:CacheCandidate[];protectedBytes:number;complete:boolean;usage:CacheUsage};
 const validBytes=(value:unknown):value is number=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=0;
@@ -25,7 +25,7 @@ export function reviewedCacheSelection(preview:CachePreview,selected:readonly st
  const chosen=new Set(selected);
  const matches=preview.entries.filter(entry=>chosen.has(entry.fileName));
  if(matches.length!==selected.length||new Set(matches.map(entry=>entry.fileName.toLowerCase())).size!==matches.length||
-    matches.some(entry=>!validBytes(entry.bytes)||!/^[a-f0-9]{64}$/.test(entry.revision)||!entry.fileName||/[\\/\x00-\x1f\x7f-\x9f]/.test(entry.fileName)||entry.fileName==="."||entry.fileName===".."||entry.interruptedPrefetch!==undefined&&typeof entry.interruptedPrefetch!=="boolean"))throw Error("Cache selection changed; preview again.");
+    matches.some(entry=>!validBytes(entry.bytes)||!/^[a-f0-9]{64}$/.test(entry.revision)||!entry.fileName||/[\\/\x00-\x1f\x7f-\x9f]/.test(entry.fileName)||entry.fileName==="."||entry.fileName===".."||entry.interruptedPrefetch!==undefined&&typeof entry.interruptedPrefetch!=="boolean"||entry.recoveryKind!==undefined&&!["foregroundPartial","orphanPayload","orphanMetadata"].includes(entry.recoveryKind)||entry.interruptedPrefetch===true&&entry.recoveryKind!==undefined))throw Error("Cache selection changed; preview again.");
  return matches.map(entry=>({...entry}));
 }
 export function storageTotals(apps:StorageApp[]){

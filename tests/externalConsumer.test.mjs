@@ -43,3 +43,20 @@ test("a priority wake during a failed acknowledgement is not lost",async()=>{
  assert.equal(errors,1);assert.deepEqual(delivered,["remove","queue-cancel","review"]);
  assert.equal(q.normal.length+q.control.length,0);
 });
+
+import {createLaneExternalConsumer} from "../src/lib/externalConsumer.ts";
+test("control delivery proceeds during an unresolved ordinary dispatch",async()=>{
+ const q=fixture();q.normal.push(item(1,"add"),item(2,"review"));
+ let begin,release,controlDone;
+ const began=new Promise(resolve=>begin=resolve),finished=new Promise(resolve=>release=resolve),controlled=new Promise(resolve=>controlDone=resolve);
+ const order=[];
+ const consumer=createLaneExternalConsumer({peek:async lane=>(lane==="control"?q.control:q.normal)[0]??null,
+ ack:async id=>{await q.ack(id);if(id===3)controlDone();},
+ dispatch:async a=>{if(a.kind==="add"){begin();await finished;}order.push(a.kind);return true;},
+ dispatchControl:async a=>{order.push(a.kind);return true;},onError:assert.fail});
+ const initial=consumer.wake();await began;
+ q.control.push(item(3,"queue-cancel"));const wake=consumer.wake();
+ await controlled;assert.deepEqual(order,["queue-cancel"]);assert.equal(q.normal[0].deliveryId,1);
+ release();await Promise.all([initial,wake]);assert.deepEqual(order,["queue-cancel","add","review"]);
+ consumer.stop();
+});

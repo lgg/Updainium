@@ -1,5 +1,6 @@
 <script lang="ts">
   import {onMount} from "svelte";
+  import {guiShutdown} from "#lib/guiShutdown";
   import {invoke} from "@tauri-apps/api/core";
   import {confirm} from "@tauri-apps/plugin-dialog";
   import {getSetting,getSettings,loadSettings,isSettingsFileValid,updateSettings} from "#lib/settings.svelte";
@@ -22,6 +23,8 @@
   const reconciliation=$derived(reconcileInventory(inventory.entries,reviewTime));
   const filtered=$derived(inventory.entries.filter(row=>(!reviewOnly||reconciliation.byId.get(row.id)?.needsReview)&&matchesOriginFilter(originOf(row),originFilter)&&(!authorityFilter||authorityOf(row)===authorityFilter)&&[row.name,row.nativeId,row.path??""].some(s=>s.toLowerCase().includes(query.trim().toLowerCase()))).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id)));
   $effect(()=>{query;originFilter;authorityFilter;reviewOnly;page=1;selection=new Set();});
+  onMount(()=>guiShutdown.register({check:()=>busy?"busy":undefined}));
+  onMount(()=>{const refresh=()=>{if(!document.hidden)reviewTime=Date.now();};const timer=setInterval(refresh,30_000);window.addEventListener("focus",refresh);document.addEventListener("visibilitychange",refresh);return()=>{clearInterval(timer);window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh);};});
   onMount(async()=>{
     try{await loadSettings();if(!isSettingsFileValid())throw Error(t("external.invalidCatalog"));inventory=parseLocalInventory(getSetting("plugins.localInventory"));ready=true;}
     catch(e){error=String(e);}

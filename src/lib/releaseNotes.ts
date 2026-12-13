@@ -1,14 +1,9 @@
 import { TranslationEngine, cleanTranslationText } from "./translationEngine";
 import { t } from "./i18n.ts";
+import {throwIfTranslationCancelled} from "./translationCancellation.ts";
 
-export type ReleaseNotesTranslationCacheEntry = {
-  sourceId: string;
-  version: string;
-  language: string;
-  original: string;
-  translated: string;
-  createdAt: string;
-};
+import {readSavedTranslation,saveTranslation,clearSavedTranslations,type ReleaseNotesTranslationCacheEntry} from "./releaseNotesCache.ts";
+export type {ReleaseNotesTranslationCacheEntry} from "./releaseNotesCache.ts";
 
 export type TranslationResult = {
   translated: string;
@@ -27,51 +22,29 @@ export const noOpReleaseNotesTranslator: ReleaseNotesTranslator = {
   },
 };
 
-const cachePrefix = "updainium.releaseNotes.translation.v2.";
-
-function cacheKey(sourceId: string, version: string, language: string): string {
-  return `${cachePrefix}${sourceId}:${version}:${language}`;
+export function getCachedReleaseNotesTranslation(sourceId:string,version:string,language:string):ReleaseNotesTranslationCacheEntry|undefined{
+  try{return readSavedTranslation(localStorage,sourceId,version,language);}
+  catch{return undefined;}
 }
-
-export function getCachedReleaseNotesTranslation(
-  sourceId: string,
-  version: string,
-  language: string,
-): ReleaseNotesTranslationCacheEntry | undefined {
-  try {
-    const raw = localStorage.getItem(cacheKey(sourceId, version, language));
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as ReleaseNotesTranslationCacheEntry;
-    if (parsed.original && parsed.translated && parsed.language === language) return parsed;
-  } catch {}
-  return undefined;
-}
-
-export function clearReleaseNotesTranslationCache(): number {
-  let removed = 0;
-  try {
-    for (const key of Object.keys(localStorage)) {
-      if (key.startsWith(cachePrefix)) {
-        localStorage.removeItem(key);
-        removed++;
-      }
-    }
-  } catch {}
-  return removed;
-}
-
-export function setCachedReleaseNotesTranslation(entry: ReleaseNotesTranslationCacheEntry): void {
-  try {
-    localStorage.setItem(cacheKey(entry.sourceId, entry.version, entry.language), JSON.stringify(entry));
-  } catch {}
+export function clearReleaseNotesTranslationCache():number{return clearSavedTranslations(localStorage);}
+export function setCachedReleaseNotesTranslation(entry:ReleaseNotesTranslationCacheEntry):void{
+  try{saveTranslation(localStorage,entry);}catch{console.warn("Saved translation cache is unavailable.");}
 }
 
 const engineCache = new Map<string, TranslationEngine>();
 const engineLoads=new Map<string,Promise<TranslationEngine>>();
-async function translationEngine(source:string,target:string,onProgress?:(status:string)=>void):Promise<TranslationEngine>{
+async function translationEngine(source:string,target:string,onProgress?:(status:string)=>void,signal?:AbortSignal):Promise<TranslationEngine>{
+  throwIfTranslationCancelled(signal);
   const key=`${source}-${target}`;
   const cached=engineCache.get(key);
   if(cached?.isLoaded())return cached;
+  // Independent cancellable callers share the serialized engine queue, not each other's cancellation.
+  if(signal){
+    const engine=new TranslationEngine();
+    onProgress?.(t("releaseNotes.downloadingModel"));
+    await engine.load(source,target,(name,done,total)=>onProgress?.(total?`Downloading ${name}: ${Math.round(done/total*100)}%`:`Downloading ${name}...`),signal);
+    throwIfTranslationCancelled(signal);engineCache.clear();engineCache.set(key,engine);return engine;
+  }
   const pending=engineLoads.get(key);if(pending)return pending;
   if(engineLoads.size>=4)throw Error("Translation model request queue is full.");
   const engine=cached??new TranslationEngine();
@@ -85,40 +58,23 @@ async function translationEngine(source:string,target:string,onProgress?:(status
   try{return await loading;}finally{if(engineLoads.get(key)===loading)engineLoads.delete(key);}
 }
 
-const DOWNLOADED_PAIRS_KEY = "updainium.translated.pairs";
-function getDownloadedPairs(): Set<string> {
-  try {
-    const stored = localStorage.getItem(DOWNLOADED_PAIRS_KEY);
-    return stored ? new Set(JSON.parse(stored)) : new Set();
-  } catch {
-    return new Set();
-  }
-}
-function saveDownloadedPairs(pairs: Set<string>): void {
-  try {
-    localStorage.setItem(DOWNLOADED_PAIRS_KEY, JSON.stringify([...pairs]));
-  } catch {}
-}
-
-export function isTranslationModelLoaded(sourceLanguage: string, targetLanguage: string): boolean {
-  const key = `${sourceLanguage}-${targetLanguage}`;
-  return engineCache.get(key)?.isLoaded()===true || getDownloadedPairs().has(key);
+export function isTranslationModelLoaded(sourceLanguage:string,targetLanguage:string):boolean{
+  return engineCache.get(`${sourceLanguage}-${targetLanguage}`)?.isLoaded()===true;
 }
 
 export async function preloadTranslationModel(
   sourceLanguage: string,
   targetLanguage: string,
   onProgress?: (status: string) => void,
+  signal?:AbortSignal,
 ): Promise<void> {
+  throwIfTranslationCancelled(signal);
   if (sourceLanguage === targetLanguage) return;
 
-  const engineKey = `${sourceLanguage}-${targetLanguage}`;
   try {
-    await translationEngine(sourceLanguage,targetLanguage,onProgress);
-    const pairs = getDownloadedPairs();
-    pairs.add(engineKey);
-    saveDownloadedPairs(pairs);
+    await translationEngine(sourceLanguage,targetLanguage,onProgress,signal);
   } catch (error) {
+    throwIfTranslationCancelled(signal);
     const detail = error instanceof Error ? error.message : String(error);
     onProgress?.(`Model download failed: ${detail}`);
     throw error;
@@ -132,7 +88,9 @@ export async function translateReleaseNotes(
   version: string,
   sourceLanguage: string = "en",
   onProgress?: (status: string) => void,
+  signal?:AbortSignal,
 ): Promise<TranslationResult> {
+  throwIfTranslationCancelled(signal);
   const cached = getCachedReleaseNotesTranslation(sourceId, version, targetLanguage);
   if (cached && cached.original === text) {
     return { translated: cleanTranslationText(cached.translated), usedFallback: cached.translated === text };
@@ -143,11 +101,12 @@ export async function translateReleaseNotes(
   }
 
   try {
-    const engine=await translationEngine(sourceLanguage,targetLanguage,onProgress);
+    const engine=await translationEngine(sourceLanguage,targetLanguage,onProgress,signal);
 
+    throwIfTranslationCancelled(signal);
     onProgress?.(t("releaseNotes.translating"));
     const [cleanText, imagePlaceholders] = preserveImageReferences(text);
-    const translated = cleanTranslationText(await engine.translate(cleanText));
+    const translated = cleanTranslationText(await engine.translate(cleanText,signal));
     const finalTranslated = restoreImageReferences(translated, imagePlaceholders);
 
     const entry: ReleaseNotesTranslationCacheEntry = {
@@ -158,10 +117,12 @@ export async function translateReleaseNotes(
       translated: finalTranslated,
       createdAt: new Date().toISOString(),
     };
+    throwIfTranslationCancelled(signal);
     setCachedReleaseNotesTranslation(entry);
 
     return { translated: finalTranslated, usedFallback: false };
   } catch (error) {
+    throwIfTranslationCancelled(signal);
     const detail = error instanceof Error ? error.message : String(error);
     onProgress?.(`Translation failed: ${detail}`);
     return { translated: text, usedFallback: true, error: detail };

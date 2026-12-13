@@ -1,0 +1,39 @@
+/* Shared native controls for plain HTML screens; component-specific layout remains local. */
+:where(.native-controls) {
+  --control-radius: 8px;
+  --control-min-height: 36px;
+  --control-border: var(--border);
+  --control-surface: var(--surface-raised, var(--surface));
+}
+:where(.native-controls) :where(button, input:not([type=checkbox]):not([type=radio]), select, textarea) {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--control-min-height);
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  background: var(--control-surface);
+  color: var(--text);
+  font: inherit;
+  padding: 8px 12px;
+}
+:where(.native-controls) :where(button) { cursor: pointer; white-space: normal; overflow-wrap: anywhere; }
+:where(.native-controls) :where(button:not(:disabled)):hover { border-color: var(--accent); }
+:where(.native-controls) :where(button,input,select,textarea):disabled { opacity: .5; cursor: default; }
+:where(.native-controls) :where(button,input,select,textarea,summary,a):focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: 2px;
+}
+:where(.native-controls) :where(input[type=checkbox],input[type=radio]) {
+  inline-size: 18px; block-size: 18px; flex: none; accent-color: var(--accent);
+}
+:where(.native-controls) :where([aria-invalid=true]) { border-color: var(--danger, #b91c1c); }
+:where(.native-controls) :where(textarea) { resize: vertical; }
+@media (pointer: coarse) {
+  :where(.native-controls) { --control-min-height: 44px; }
+}
+@media (forced-colors: active) {
+  :where(.native-controls) :where(button,input,select,textarea):disabled { color: GrayText; opacity: 1; }
+  :where(.native-controls) :where([aria-invalid=true]) { border-color: Mark; }
+  :where(.native-controls) :where(button,input,select,textarea,summary,a):focus-visible { outline-color: Highlight; }
+}

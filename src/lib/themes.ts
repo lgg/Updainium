@@ -1,80 +1,87 @@
 import { invoke } from "@tauri-apps/api/core";
+import { themePreview, paletteScheme, contrastForeground } from "./themePreview.ts";
 import { safeCss, themeName } from "./appearanceModel.ts";
 
 const THEME_STYLE_ID = "updainium-active-theme";
 const CUSTOM_STYLE_ID = "updainium-custom-styles";
 const BASE_VARS_STYLE_ID = "updainium-base-variables";
+// Default to suppressing optional CSS until native startup policy is known.
+let safeAppearance=true;
+let recoveryLatched=false;
+export function activateSafeAppearance():void{
+  recoveryLatched=true;safeAppearance=true;injectThemeCss("");injectCustomCss("");
+}
 
 const THEME_BRIDGE_CSS = `
 :root, html, body {
-  --page: var(--up-bg) !important;
-  --surface: var(--up-surface) !important;
-  --surface-raised: var(--up-surface-raised, var(--up-surface)) !important;
-  --surface-muted: var(--up-surface-muted, var(--up-surface)) !important;
-  --text: var(--up-text) !important;
-  --muted: var(--up-muted) !important;
-  --subtle: var(--up-subtle) !important;
-  --border: var(--up-border) !important;
-  --accent: var(--up-accent) !important;
-  --accent-strong: var(--up-accent) !important;
+  --page: var(--up-bg,var(--base-page)) !important;
+  --surface: var(--up-surface,var(--base-surface)) !important;
+  --surface-raised: var(--up-surface-raised,var(--up-surface,var(--base-surface-raised))) !important;
+  --surface-muted: var(--up-surface-muted,var(--up-surface,var(--base-surface-muted))) !important;
+  --text: var(--up-text,var(--base-text)) !important;
+  --muted: var(--up-muted,var(--base-muted)) !important;
+  --subtle: var(--up-subtle,var(--base-subtle)) !important;
+  --border: var(--up-border,var(--base-border)) !important;
+  --accent: var(--up-accent,var(--base-accent)) !important;
+  --accent-strong: var(--up-accent,var(--base-accent)) !important;
 }
 body {
-  background-color: var(--up-bg) !important;
-  color: var(--up-text) !important;
+  background-color: var(--page) !important;
+  color: var(--text) !important;
 }
 .app-shell, .main-content, .sidebar {
-  background-color: var(--up-bg) !important;
-  border-color: var(--up-border) !important;
-  color: var(--up-text) !important;
+  background-color: var(--page) !important;
+  border-color: var(--border) !important;
+  color: var(--text) !important;
 }
 .topbar {
-  background-color: color-mix(in srgb, var(--up-bg) 88%, transparent) !important;
-  border-color: var(--up-border) !important;
+  background-color: color-mix(in srgb, var(--page) 88%, transparent) !important;
+  border-color: var(--border) !important;
 }
 .system-card, .app-card, .detail-card, .detail-actions, .settings-group {
-  background-color: var(--up-surface) !important;
-  border-color: var(--up-border) !important;
-  color: var(--up-text) !important;
+  background-color: var(--surface) !important;
+  border-color: var(--border) !important;
+  color: var(--text) !important;
 }
 .summary-card, .empty-filter, .empty-state {
-  background-color: var(--up-surface-raised, var(--up-surface)) !important;
-  border-color: var(--up-border) !important;
-  color: var(--up-text) !important;
+  background-color: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+  color: var(--text) !important;
 }
 .search-box {
-  background-color: var(--up-surface-muted, var(--up-surface)) !important;
-  border-color: var(--up-border) !important;
-  color: var(--up-text) !important;
+  background-color: var(--surface-muted) !important;
+  border-color: var(--border) !important;
+  color: var(--text) !important;
 }
 .search-box input {
-  color: var(--up-text) !important;
+  color: var(--text) !important;
 }
 .brand, h1, h2, .app-name, .system-card strong, .summary-card strong, .setting-copy strong {
-  color: var(--up-text) !important;
+  color: var(--text) !important;
 }
 .sidebar-label, .system-label, .summary-label, .list-count, .repo-link, .breadcrumb, .crumb-slash, .setting-copy span {
-  color: var(--up-subtle) !important;
+  color: var(--subtle) !important;
 }
 .nav-item {
-  color: var(--up-muted) !important;
+  color: var(--muted) !important;
 }
 .nav-item.active {
-  color: var(--up-accent) !important;
-  background-color: var(--up-surface-muted, var(--up-surface)) !important;
+  color: var(--accent) !important;
+  background-color: var(--surface-muted) !important;
 }
 .summary-icon.purple {
-  background-color: var(--up-surface-muted, var(--up-surface)) !important;
-  color: var(--up-accent) !important;
+  background-color: var(--surface-muted) !important;
+  color: var(--accent) !important;
 }
-.primary-button, .detail-install-button {
-  background-color: var(--up-accent) !important;
-  border-color: var(--up-accent) !important;
-  color: var(--up-bg) !important;
+.primary-button, .detail-install-button:not(.destructive) {
+  background-color: var(--accent) !important;
+  border-color: var(--accent) !important;
+  color: var(--on-accent) !important;
 }
 .field input, .field select {
-  background-color: var(--up-surface-raised, var(--up-surface)) !important;
-  border-color: var(--up-border) !important;
-  color: var(--up-text) !important;
+  background-color: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+  color: var(--text) !important;
 }
 `;
 
@@ -97,8 +104,10 @@ export function injectBaseVariables(): void {
 export function injectThemeCss(css: string): void {
   const element = getOrCreateStyleElement(THEME_STYLE_ID);
   if (!element) return;
-  if (css.trim()) {
-    element.textContent = css + THEME_BRIDGE_CSS;
+  if (!safeAppearance && css.trim()) {
+    const palette=themePreview(css),scheme=paletteScheme(palette),foreground=contrastForeground(palette.accent);
+    const semantics=[scheme?"color-scheme:"+scheme+";--danger:"+(scheme==="dark"?"#ff9494":"#a12e31")+";":"",foreground?"--on-accent:"+foreground+";":""].join("");
+    element.textContent = css + THEME_BRIDGE_CSS + (semantics?"\n:root {"+semantics+"}":"");
   } else {
     element.textContent = "";
   }
@@ -106,7 +115,7 @@ export function injectThemeCss(css: string): void {
 
 export function injectCustomCss(css: string): void {
   const element = getOrCreateStyleElement(CUSTOM_STYLE_ID);
-  if (element) element.textContent = css;
+  if (element) element.textContent = safeAppearance?"":css;
 }
 
 
@@ -158,14 +167,19 @@ export function uninstallTheme(name:string,expected?:string):Promise<void>{
 }
 export async function initThemeSystem():Promise<void>{
   injectBaseVariables();
+  getOrCreateStyleElement(THEME_STYLE_ID);
+  getOrCreateStyleElement(CUSTOM_STYLE_ID);
+  const nativeSafe=await invoke<boolean>("safe_appearance_enabled");
+  if(nativeSafe===true)activateSafeAppearance();else if(nativeSafe===false&&!recoveryLatched)safeAppearance=false;
+  if(safeAppearance)return;
   // Apply independently so a broken legacy theme does not suppress custom CSS.
   const results=await Promise.allSettled([loadActiveTheme(),loadCustomStyles()]);
   const errors=results.flatMap(r=>r.status==="rejected"?[String(r.reason)]:[]);
   if(errors.length)throw Error(errors.join("\n"));
 }
 
-export function discoverThemes(source:string):Promise<ThemeDiscovery>{return invoke("theme_discover",{source});}
-export function previewRemoteTheme(source:string,tag:string):Promise<RemoteThemePreview>{return invoke("theme_preview_remote",{source,tag});}
+export function discoverThemes(source:string,requestId?:string):Promise<ThemeDiscovery>{return invoke("theme_discover",{source,requestId});}
+export function previewRemoteTheme(source:string,tag:string,requestId?:string):Promise<RemoteThemePreview>{return invoke("theme_preview_remote",{source,tag,requestId});}
 export function installRemoteTheme(review:RemoteThemePreview,expected?:string):Promise<ThemeState>{
   return serial(async()=>publish(await invoke<ThemeState>("theme_install_remote",{source:review.descriptor.source,tag:review.descriptor.tag,packageSha256:review.packageSha256,expected:expected??null})));
 }

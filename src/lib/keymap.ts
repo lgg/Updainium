@@ -1,3 +1,5 @@
+import {portableCombo,resolveCombo,uniqueShortcut,shortcutConflicts} from "./shortcutModel.ts";
+import {notifyObserver} from "./progressObservers.ts";
 import { BaseDirectory } from "@tauri-apps/api/path";
 import { exists, readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 
@@ -15,25 +17,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function normalizeCombo(input: string): string {
-  if(typeof input!=="string"||input.length>128||/[\x00-\x1f\x7f-\x9f]/.test(input))return "";
-  const parts = input.toLowerCase().split("+").map(part=>part.trim());
-  if(parts.length>5||parts.some(part=>!part))return "";
-  const key = parts.pop() ?? "";
-  const modifierNames=["meta","cmd","command","mod","ctrl","alt","shift"];
-  if (!key||modifierNames.includes(key)||parts.some(part=>!modifierNames.includes(part))||new Set(parts).size!==parts.length) return "";
-  const modifiers = new Set(parts);
-  if (modifiers.has("cmd") || modifiers.has("command")) modifiers.add("meta");
-  if (modifiers.has("mod")) {
-    if (isMac) modifiers.add("meta");
-    else modifiers.add("ctrl");
-  }
-  const ordered = ["meta", "ctrl", "alt", "shift"].filter((modifier) =>
-    modifiers.has(modifier),
-  );
-  ordered.push(key);
-  return ordered.join("+");
-}
+export function normalizeCombo(input:string):string{return resolveCombo(input,isMac);}
 
 function validKeymapCommand(value:string):boolean{
   return typeof value==="string"&&value.trim()===value&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)&&!["constructor","prototype","__proto__"].includes(value);
@@ -44,8 +28,8 @@ export function normalizeKeymap(input: unknown): Keymap {
   const result: Keymap = {};
   for (const [command, binding] of Object.entries(input)) {
     if (!validKeymapCommand(command)||typeof binding !== "string") continue;
-    const normalized = normalizeCombo(binding);
-    if (normalized) result[command] = normalized;
+    const normalized = portableCombo(binding);
+    if (normalized!==undefined) result[command] = normalized;
   }
   return result;
 }
@@ -70,14 +54,20 @@ export async function loadKeymap(): Promise<Keymap> {
 }
 
 let activeKeymap: Keymap = {};
+const keymapObservers=new Set<()=>void>();
+export function onKeymapChanged(listener:()=>void):()=>void{
+  keymapObservers.add(listener);return ()=>{keymapObservers.delete(listener);};
+}
 let localKeymap: Keymap = normalizeKeymap(defaultKeymap);
 const pluginBindings=new Map<string,{binding:string}[]>();
 function rebuildKeymap(){
-  activeKeymap={...Object.fromEntries([...pluginBindings].map(([id,stack])=>[id,stack[stack.length-1].binding])),...localKeymap};
+  const logical={...Object.fromEntries([...pluginBindings].map(([id,stack])=>[id,stack[stack.length-1].binding])),...localKeymap};
+  activeKeymap=Object.fromEntries(Object.entries(logical).map(([id,binding])=>[id,resolveCombo(binding,isMac)]));
+  for(const listener of [...keymapObservers])if(keymapObservers.has(listener))notifyObserver(listener,undefined);
 }
 
 export function registerKeybinding(command: string, combo: string): () => void {
-  const normalized = normalizeCombo(combo);
+  const normalized = portableCombo(combo);
   if (!normalized||!validKeymapCommand(command)) throw Error("Invalid plugin keybinding.");
   const entry={binding:normalized},stack=pluginBindings.get(command)??[];
   stack.push(entry);pluginBindings.set(command,stack);rebuildKeymap();
@@ -122,10 +112,7 @@ export function eventToCombo(event: KeyboardEvent): string {
 }
 
 export function findCommandForKeymap(keymap: Keymap, combo: string): string | undefined {
-  for (const [command, binding] of Object.entries(keymap)) {
-    if (binding === combo) return command;
-  }
-  return undefined;
+  return uniqueShortcut(keymap,combo);
 }
 
 export function isEditableTarget(target: EventTarget | null): boolean {
@@ -138,3 +125,5 @@ export function isEditableTarget(target: EventTarget | null): boolean {
     target.isContentEditable
   );
 }
+
+export function getKeymapConflicts(){return shortcutConflicts(activeKeymap);}

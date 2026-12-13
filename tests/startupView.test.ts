@@ -59,6 +59,7 @@ test("first cancelled scan remains partial and a subsequent complete scan replac
  const partial={...view.result!,cancelled:true};
  const first=acceptStartupScan(null,partial);
  assert.equal(first.result,partial);
+ assert.equal(first.stale,true);
  assert.equal(canToggleStartup(startupRowsForView(first.result,"all","",{},first.stale)[0]),false);
  const refreshed=acceptStartupScan(first.result,view.result!);
  assert.equal(refreshed.stale,false);

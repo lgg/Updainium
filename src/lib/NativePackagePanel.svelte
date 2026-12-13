@@ -1,4 +1,6 @@
 <script lang="ts">
+  import {open} from "@tauri-apps/plugin-dialog";
+  import {onDestroy} from "svelte";
   import AurReview from "./AurReview.svelte";
   import { t } from "./i18n.ts";
   import type { TrackedSource } from "./catalog.ts";
@@ -15,13 +17,25 @@
     onOptions:(options:NativeOptions)=>void;onPin:(pin:boolean)=>void;onSkip:()=>void;onUnskip:(version:string)=>void;
     onCheck:()=>void;onAction:(kind:NativeActionKind)=>void;onRemove:()=>void;
   }=$props();
-  const optionsDisabled=$derived(!enabled||busy||checking||checkingInstalled||scheduled);
+  let pickingLocation=$state(false),pickerError=$state(""),disposed=false;
+  onDestroy(()=>{disposed=true;});
+  const optionsDisabled=$derived(!enabled||busy||checking||checkingInstalled||scheduled||pickingLocation);
+  const locationBinding=()=>JSON.stringify([source.id,identity,source.nativeOptions,installed]);
+  async function chooseLocation(){
+    if(optionsDisabled||installed!==null||!nativeOptionSupported(identity,"installLocation"))return;
+    const binding=locationBinding();pickingLocation=true;pickerError="";
+    try{
+      const path=await open({directory:true,multiple:false,title:t("portable.chooseFolder")});
+      if(!disposed&&binding===locationBinding()&&enabled&&!busy&&!checking&&!checkingInstalled&&!scheduled&&typeof path==="string")onOptions({...source.nativeOptions,installLocation:path});
+    }catch(e){if(!disposed&&binding===locationBinding())pickerError=String(e);}
+    finally{pickingLocation=false;}
+  }
   const actionDisabled=$derived(optionsDisabled||scheduled);
   const observation=$derived({enabled,installed,installedComplete,updatesComplete});
   const actionReady=(kind:NativeActionKind)=>!!reviewNativeAction(source,observation,kind);
 </script>
 
-<div class="native-package-panel">
+<div class="native-package-panel native-controls">
   <h2>{t("nativeManagers.installedVersion")}</h2>
   <p class="version">{t(nativePresenceLabel(enabled,installed,installedComplete,checkingInstalled))}</p>
   {#if typeof installed==="string"&&installed.trim()}<p>{t(installedComplete&&enabled&&!checkingInstalled?"nativeManagers.installedVersion":"nativeManagers.reportedVersion")}: <strong>{installed}</strong></p>{/if}
@@ -66,6 +80,8 @@
       {/if}
       {#if installed===null&&nativeOptionSupported(identity,"installLocation")}
         <label>{t("nativeManagers.installLocation")}<input type="text" maxlength="240" placeholder="C:\Apps\Example" disabled={optionsDisabled} value={source.nativeOptions?.installLocation??""} onchange={event=>onOptions({...source.nativeOptions,installLocation:event.currentTarget.value.trim()||undefined})}/></label>
+        <button type="button" disabled={optionsDisabled} onclick={chooseLocation}>{t("portable.chooseFolder")}</button>
+        {#if pickerError}<p role="alert" class="error">{pickerError}</p>{/if}
       {/if}
       {#if installed===null&&nativeOptionSupported(identity,"channel")}
         <label>{t("nativeManagers.channel")}<input type="text" maxlength="128" placeholder="latest/stable" disabled={optionsDisabled} value={source.nativeOptions?.channel??""} onchange={event=>onOptions({...source.nativeOptions,channel:event.currentTarget.value.trim()||undefined})}/></label>
@@ -73,8 +89,9 @@
     </div>
   {/if}
 
-  {#if enabled&&source.version&&installed&&source.version!==installed}
+  {#if enabled&&source.version&&installed&&(source.version!==installed||hasUpdate)}
     <p>{t(installedComplete&&updatesComplete&&source.releaseCheckSucceeded===true?"nativeManagers.availableVersion":"nativeManagers.lastReportedVersion",{version:source.version})}</p>
+    {#if source.nativeInstalledRevision&&source.nativeTargetRevision}<p class="hint">{t("nativeManagers.revisionTransition",{from:source.nativeInstalledRevision,to:source.nativeTargetRevision})}</p>{/if}
     {#if !source.releaseCheckSucceeded||!updatesComplete||!installedComplete}<p role="status">{t("nativeManagers.incompleteUpdates")}</p>{/if}
     {#if !nativeUpdateAllowed(identity,source,source.version)}<p>{t("detail.releaseBlocked")}</p>{/if}
   {:else if enabled&&installedComplete&&updatesComplete&&!checkingInstalled&&nativeVersionState(source,installed)==="up-to-date"}
@@ -99,19 +116,19 @@
   p {margin:0;overflow-wrap:anywhere;font-size:14px;}
   .version {font-size:20px;font-weight:550;}
   .hint {color:var(--muted,#56515d);font-size:12px;}
-  .error {color:#b84b48;}
+  .error {color:var(--danger,#a12e31);}
   .options {display:grid;gap:10px;padding-block:12px;border-block:1px solid var(--border,#e9e0ec);}
-  .policy{border:1px solid var(--border);padding:10px 12px;border-radius:10px}.policy summary{cursor:pointer}.policy[open] summary{margin-bottom:10px}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .policy{border:1px solid var(--border);padding:10px 12px;border-radius:10px}.policy summary{cursor:pointer}.policy[open] summary{margin-bottom:10px}
   label {display:grid;gap:5px;font-size:12px;color:var(--muted,#56515d);}
   label.checkbox {display:flex;align-items:center;gap:8px;}
-  input:not([type="checkbox"]),select {min-width:0;width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid var(--border,#e9e0ec);border-radius:10px;background:var(--surface-raised,#fffaff);color:var(--text,#24212a);font:inherit;}
-  input[type="checkbox"] {accent-color:var(--accent,#705394);}
+  input:not([type="checkbox"]),select {width:100%;}
+
   .actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
-  button {min-height:38px;border:1px solid var(--border,#e9e0ec);border-radius:18px;padding:7px 14px;background:var(--surface-raised,#fffaff);color:var(--text,#24212a);font:inherit;font-size:13px;cursor:pointer;}
+  button {font-size:13px;}
   button:hover:not(:disabled) {background:var(--surface-muted,#eee7f0);}
-  button.primary {background:var(--accent,#705394);border-color:transparent;color:#fff;}
+  button.primary {background:var(--accent,#705394);border-color:transparent;color:var(--on-accent,#fff);}
   button.primary:hover:not(:disabled) {filter:brightness(.93);}
-  button.destructive {color:#b84b48;}
-  button:disabled,input:disabled,select:disabled {opacity:.55;cursor:not-allowed;}
+  button.destructive {color:var(--danger,#a12e31);}
+
   @media(max-width:600px){.native-package-panel{padding:16px;}}
 </style>

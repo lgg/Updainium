@@ -171,16 +171,16 @@ async fn preview(cache:&PageCache,tokens:&ApiTokenState,source:&str,tag:&str)->R
     Ok(Preview{descriptor,filename,css,package_sha256:hash(&bytes),publisher_verified:row.choice.published_sha256.is_some(),changelog:row.choice.changelog})
 }
 #[tauri::command]
-pub(crate) async fn theme_discover(source:String,cache:tauri::State<'_,PageCache>,tokens:tauri::State<'_,ApiTokenState>)->Result<Discovery,String>{
+pub(crate) async fn theme_discover(source:String,cache:tauri::State<'_,PageCache>,tokens:tauri::State<'_,ApiTokenState>,request_id:Option<String>,requests:tauri::State<'_,provider_http::MetadataRequests>)->Result<Discovery,String>{
     let (source,tag)=source_url(&source)?;
-    let choices=releases(&cache,&tokens,&source,tag.as_deref()).await?.into_iter().map(|row|row.choice).collect();
+    let choices=requests.run(request_id,releases(&cache,&tokens,&source,tag.as_deref())).await?.into_iter().map(|row|row.choice).collect();
     Ok(Discovery{source,choices})
 }
 #[tauri::command]
-pub(crate) async fn theme_preview_remote(source:String,tag:String,cache:tauri::State<'_,PageCache>,tokens:tauri::State<'_,ApiTokenState>)->Result<Preview,String>{
+pub(crate) async fn theme_preview_remote(source:String,tag:String,cache:tauri::State<'_,PageCache>,tokens:tauri::State<'_,ApiTokenState>,request_id:Option<String>,requests:tauri::State<'_,provider_http::MetadataRequests>)->Result<Preview,String>{
     let (source,explicit)=source_url(&source)?;
     if explicit.as_deref().is_some_and(|v|v!=tag){return Err("Theme release selection changed.".into());}
-    preview(&cache,&tokens,&source,&tag).await
+    requests.run(request_id,preview(&cache,&tokens,&source,&tag)).await
 }
 fn commit(config:&std::path::Path,review:&Preview,expected:Option<&str>)->Result<ThemeState,String>{
     let state=theme_manager::snapshot(config)?;

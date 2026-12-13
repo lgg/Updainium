@@ -159,6 +159,7 @@ fn extract_into_control<R: Read + Seek>(reader: R, stage: &Path, max_entries: us
     zip.validate_header_consistency().map_err(|e| failure(format!("Invalid ZIP headers: {e}")))?;
     let mut paths = Paths::default();
     let mut total = 0u64;
+    let mut regular_files=0usize;
     for index in 0..zip.len() {
         check()?;
         let entry = zip.by_index_data(index).map_err(|e| failure(e.to_string()))?;
@@ -214,7 +215,9 @@ fn extract_into_control<R: Read + Seek>(reader: R, stage: &Path, max_entries: us
         output.flush()?;
         drop(output);
         #[cfg(unix)] if unix_exec&&!directory { set_unix_mode(&target, (attrs>>16)&0o111!=0)?; }
+        if !directory { OpenOptions::new().write(true).open(&target)?.sync_all()?; regular_files+=1; }
     }
+    if regular_files==0{return Err(failure("ZIP contains no regular files."));}
     Ok(())
 }
 
@@ -288,7 +291,7 @@ fn tar_octal(raw:&[u8])->io::Result<u64>{
 #[cfg(unix)]
 fn extract_tar<R:Read>(mut reader:R,stage:&Path,check:&impl Fn()->io::Result<()>)->io::Result<()>{
     check_stage(stage)?;
-    let mut paths=Paths::default();let mut total=0u64;let mut count=0usize;
+    let mut paths=Paths::default();let mut total=0u64;let mut count=0usize;let mut regular_files=0usize;
     loop{
         check()?;
         let mut h=[0u8;512];reader.read_exact(&mut h)?;
@@ -297,7 +300,7 @@ fn extract_tar<R:Read>(mut reader:R,stage:&Path,check:&impl Fn()->io::Result<()>
             if h.iter().any(|b|*b!=0){return Err(failure("Invalid TAR end marker."));}
             let mut trailer=0usize;
             loop{check()?;let n=reader.read(&mut h)?;if n==0{break;}trailer+=n;if trailer>1024*1024||h[..n].iter().any(|b|*b!=0){return Err(failure("Unexpected TAR trailer."));}}
-            return if count==0{Err(failure("Empty TAR archive."))}else{Ok(())};
+            return if regular_files==0{Err(failure("TAR contains no regular files."))}else{Ok(())};
         }
         count+=1;if count>MAX_ENTRIES{return Err(failure("TAR entry budget exceeded."));}
         let checksum=h.iter().enumerate().map(|(i,b)|if (148..156).contains(&i){32}else{*b as u64}).sum::<u64>();
@@ -322,7 +325,7 @@ fn extract_tar<R:Read>(mut reader:R,stage:&Path,check:&impl Fn()->io::Result<()>
                 output.write_all(&buffer[..n])?;remaining-=n as u64;
             }
             output.sync_all()?;drop(output);set_unix_mode(&target,mode&0o111!=0)?;
-            total+=size;
+            total+=size;regular_files+=1;
             let padding=((512-size%512)%512) as usize;
             reader.read_exact(&mut h[..padding])?;
             if h[..padding].iter().any(|b|*b!=0){return Err(failure("Invalid TAR entry padding."));}
@@ -408,6 +411,12 @@ mod tests {
         body
     }
 
+    #[test]
+    fn directory_only_zip_is_not_a_package() {
+        let stage=Stage::new();
+        let zip=fixture(&[("folder/",0,0,0x10,vec![],0,0)]);
+        assert!(extract_into(std::io::Cursor::new(zip),&stage.0,10,1024).is_err());
+    }
     #[test]
     fn supported_methods_decode_identical_content() {
         let data = b"portable ZIP test data\n".repeat(20);
@@ -502,6 +511,11 @@ mod unix_tests{
         let result=extract_tar(&tar[..],&stage,&||Ok(()));
         assert!(result.is_ok());assert_eq!(fs::read(stage.join("app")).unwrap(),b"abc");assert_eq!(fs::metadata(stage.join("app")).unwrap().permissions().mode()&0o7777,0o700);
         fs::remove_dir_all(stage).unwrap();
+    }
+    #[test]fn tar_root_only_is_not_a_package(){
+        let stage=std::env::temp_dir().join(format!("updainium-tar-empty-test-{}",std::process::id()));fs::create_dir(&stage).unwrap();
+        let stage=stage.canonicalize().unwrap();let mut tar=header("./",b'5',0,0o755).to_vec();tar.resize(1536,0);
+        let result=extract_tar(&tar[..],&stage,&||Ok(()));fs::remove_dir_all(stage).unwrap();assert!(result.is_err());
     }
     #[test]fn tar_numeric_and_link_headers_are_restricted(){assert!(tar_octal(b"0000009\0").is_err());assert!(tar_octal(b"\x80000000").is_err());assert_eq!(tar_octal(b"0000755\0").unwrap(),0o755);}
 }

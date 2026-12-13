@@ -11,7 +11,9 @@
   let {onImport,platform}:{onImport?:(items:InventoryCandidate[],observedAt:number)=>Promise<void>;platform?:string}=$props();
   const available=$derived(Object.entries(adapters).filter(([,descriptor])=>!("platforms" in descriptor)||(descriptor.platforms as string[]).includes(platform??"")));
   type Row={productId:string;name:string;path:string;build?:string|null};
-  type Result={adapter:InventoryAdapter;rows:Row[];complete:boolean;cancelled:boolean;rejected:number;rootsInspected:number};
+  const diagnosticCodes=new Set(["launcher-busy","limit","unavailable","changed","unsupported-evidence","ambiguous","cancelled","deadline","root-unavailable","library-limit"]);
+  type Diagnostic={rootIndex:number;code:string;count:number};
+  type Result={adapter:InventoryAdapter;rows:Row[];complete:boolean;cancelled:boolean;rejected:number;rootsInspected:number;diagnostics:Diagnostic[]};
   let adapter=$state<LauncherAdapter>("steam"),busy=$state(false),result=$state<Result|null>(null),error=$state(""),query=$state(""),page=$state(1),selected=$state<Set<string>>(new Set());
   let request=$state<string|null>(null),includeLibraries=$state(false);
   let disposed=false,discarded=false;
@@ -19,7 +21,7 @@
   async function cancel(){
     const id=request;if(!id||discarded)return;
     discarded=true;observedAt=0;selected=new Set();
-    if(!disposed)result={adapter,rows:[],complete:false,cancelled:true,rejected:0,rootsInspected:0};
+    if(!disposed)result={adapter,rows:[],complete:false,cancelled:true,rejected:0,rootsInspected:0,diagnostics:[]};
     await invoke("cancel_store_inventory",{requestId:id}).catch(e=>{if(!disposed&&request===id)error=String(e);});
   }
   onDestroy(()=>{disposed=true;void cancel();});
@@ -45,6 +47,7 @@
       if(inventoryResponseAllowed(request,id,discarded,disposed)){
         if(data.adapter!==selectedAdapter)throw Error("Launcher inventory response does not match the selected adapter");
         if(!Array.isArray(data.rows)||!Number.isSafeInteger(data.rejected)||data.rejected<0||!Number.isSafeInteger(data.rootsInspected)||data.rootsInspected<0||typeof data.complete!=="boolean"||typeof data.cancelled!=="boolean")throw Error("Invalid launcher inventory response");
+        if(!Array.isArray(data.diagnostics)||data.diagnostics.length>160||data.diagnostics.some(row=>!row||!Number.isSafeInteger(row.rootIndex)||row.rootIndex<0||row.rootIndex>16||!diagnosticCodes.has(row.code)||!Number.isSafeInteger(row.count)||row.count<1))throw Error("Invalid launcher diagnostic response");
         if(data.cancelled){result={...data,rows:[],complete:false};return;}
         observedAt=started;
         const rows=new Map<string,Row>(),duplicates=new Set<string>();
@@ -75,6 +78,9 @@
   {#if error}<p role="alert">{error}</p>{/if}
   {#if result}
     <p role="status">{t(result.cancelled?"localInventory.cancelled":result.complete?"storeInventory.complete":"storeInventory.partial",{count:result.rows.length,rejected:result.rejected,roots:result.rootsInspected})}</p>
+    {#if result.diagnostics.length}
+      <details><summary>{t("storeInventory.diagnostics")}</summary><ul>{#each result.diagnostics as diagnostic (diagnostic.rootIndex+":"+diagnostic.code)}<li>{t("storeInventory.diagnosticRow",{root:diagnostic.rootIndex,reason:t("storeInventory.diagnostic."+diagnostic.code),count:diagnostic.count})}</li>{/each}</ul></details>
+    {/if}
     {#if onImport}<button type="button" disabled={busy||!selected.size||result.cancelled} onclick={importSelected}>{t("localInventory.importCount",{count:selected.size})}</button>{/if}
     <label>{t("storeInventory.search")}<input type="search" bind:value={query} oninput={()=>page=1}/></label>
     <div class="controls pagination"><button type="button" disabled={page<=1} onclick={()=>page--} aria-label={t("storeInventory.previous")}>←</button><span>{page} / {Math.max(1,Math.ceil(filtered.length/50))}</span><button type="button" disabled={page*50>=filtered.length} onclick={()=>page++} aria-label={t("storeInventory.next")}>→</button></div>

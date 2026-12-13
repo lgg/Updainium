@@ -1,4 +1,5 @@
 import contract from "./startupAdapterContract.json" with {type:"json"};
+import {startupIdentityKey} from "./startupIdentity.ts";
 export const startupContractVersion=contract.version;
 type ScopeTransition={kind:string;trigger:string;fromScope:string;fromConfigured:string;toScope:string;toConfigured:string};
 type AdapterCapability={platform:string;toggle:boolean;review:boolean;runtime:boolean;diagnostic:boolean;associationPrefix:string|null;scopeTransitions:readonly ScopeTransition[]};
@@ -14,7 +15,7 @@ export type StartupFilterField=typeof startupFilterFields[number];
 export function startupFilterOptions(rows:readonly StartupEntry[],field:StartupFilterField):string[]{
  return [...new Set(rows.map(row=>row[field]).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
 }
-const entryKey=(row:StartupEntry)=>JSON.stringify([row.adapter,row.id]);
+const entryKey=(row:StartupEntry)=>startupIdentityKey(row.adapter,row.id);
 const validText=(value:unknown):value is string=>typeof value==="string"&&value.length>0&&value.length<=1024&&!/[\x00-\x1f\x7f-\x9f]/.test(value);
 function validEntry(row:StartupEntry):boolean{
  return !!row&&[row.adapter,row.id,row.name,row.scope,row.kind,row.trigger,row.configured,row.runtime].every(validText)&&typeof row.canToggle==="boolean"&&(row.canReview===undefined||typeof row.canReview==="boolean")&&
@@ -40,7 +41,7 @@ export function startupRows(inventory:StartupInventory|null,section:"all"|"appli
  const counts=new Map<string,number>();
  for(const adapter of inventory.adapters)for(const row of adapter.entries){
   if(!row||typeof row.id!=="string")continue;
-  const key=JSON.stringify([adapter.adapter,row.id]);counts.set(key,(counts.get(key)??0)+1);
+  const key=startupIdentityKey(adapter.adapter,row.id);counts.set(key,(counts.get(key)??0)+1);
  }
  const rows:StartupEntry[]=[];
  for(const adapter of inventory.adapters){

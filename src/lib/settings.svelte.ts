@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import {guiShutdown} from "./guiShutdown.ts";
 import { t } from "./i18n.ts";
 import type {PortableAppearance} from "./appearanceModel.ts";
 import {revokeChangedBindings} from "./sourceAuthorization.ts";
@@ -78,6 +79,7 @@ let loaded = false;
 let catalogAccess = $state<CatalogAccess>("unloaded");
 let loadPromise: Promise<void> | undefined;
 let saveQueue: Promise<void> = Promise.resolve();
+let writeFailures=0;
 let diskRevision:string|undefined;
 
 
@@ -152,8 +154,19 @@ export function loadSettings(): Promise<void> {
 
 function enqueueSettingsWrite(operation: () => Promise<void>): Promise<void> {
   const next = saveQueue.then(operation);
-  saveQueue = next.catch(() => {});
+  saveQueue = next.catch(() => {writeFailures++;});
   return next;
+}
+/** Wait for the acknowledged queue, including writes admitted during the drain. */
+export async function drainSettingsWrites():Promise<void>{
+  const failures=writeFailures;
+  for(let turn=0;turn<16;turn++){
+    const snapshot=saveQueue;
+    await snapshot;
+    if(writeFailures!==failures)throw Error(t("shutdown.settings"));
+    if(snapshot===saveQueue)return;
+  }
+  throw Error(t("shutdown.settings"));
 }
 
 export function saveSettings(): Promise<void> {
@@ -161,23 +174,25 @@ export function saveSettings(): Promise<void> {
 }
 
 export async function updateSettings(updater: (current: Settings) => Settings, appearance?:PortableAppearance,restoringBackup=false): Promise<void> {
-  await loadSettings();
   return enqueueSettingsWrite(async () => {
+    await loadSettings();
     if (!isSettingsFileValid()||diskRevision===undefined) throw new Error(t(isSettingsRestartRequired()?"settings.restartRequired":"external.invalidCatalog"));
-    const previous = JSON.parse(JSON.stringify(settings)) as Settings;
-    const proposed = parseSettings(JSON.parse(JSON.stringify(updater(JSON.parse(JSON.stringify(previous)) as Settings))));
+    const previous = settings;
+    const draft=JSON.parse(JSON.stringify(previous)) as Settings;
+    const proposed = parseSettings(JSON.parse(JSON.stringify(updater(draft))));
     const next = revokeChangedBindings(previous,proposed);
     diskRevision=await writeRevision(JSON.stringify(next,null,2),appearance,restoringBackup);
     settings = next;
   });
 }
 
-export async function restoreInvalidSettings(next: Settings,appearance?:PortableAppearance): Promise<string | null> {
-  await loadSettings();
+export async function restoreInvalidSettings(next: Settings,appearance?:PortableAppearance,reviewed?:Settings): Promise<string | null> {
   let recovery: string | null = null;
   await enqueueSettingsWrite(async () => {
+    await loadSettings();
     const expected=diskRevision;
     if(!isSettingsRecoveryAllowed()||expected===undefined)throw Error(t(isSettingsRestartRequired()?"settings.restartRequired":"settings.invalid"));
+    if(reviewed!==undefined&&settings!==reviewed)throw Error(t("settingsPage.backupReviewChanged"));
     const validated=parseSettings(JSON.parse(JSON.stringify(next)));
     const content=JSON.stringify(validated,null,2);
     try{
@@ -220,7 +235,7 @@ function installConfigApi(): void {
     ...window.updainium,
     config: {
       get: getSetting,
-      set: setSetting,
+      set: (path,value)=>guiShutdown.track(()=>setSetting(path,value)),
     },
   };
 }

@@ -7,7 +7,7 @@ import type { TrackedSource } from "./catalog.ts";
 import { isMajorVersionChange as compareMajorVersion, resolveInstalledVersion, hasTrackedVersionUpdate, isReleaseBlocked, comparableInstalledVersion } from "./versionComparison.ts";
 import { isIgnored } from "./updateChannels.ts";
 import { t } from "./i18n.ts";
-import { createDownloadManager, type DownloadDependencies, type DownloadResult } from "./downloadFlow.ts";
+import { createDownloadManager, type DownloadDependencies, type DownloadResult, type DownloadProgress, type DownloadStatus } from "./downloadFlow.ts";
 
 export type UpdateAllStatus =
   | "pending"
@@ -64,6 +64,8 @@ export type UpdateAllDependencies = Partial<Omit<DownloadDependencies,"onProgres
   cancelled?: boolean;
   signal?: { aborted?: boolean };
   onProgress?: (progress: UpdateAllProgress) => void;
+  onTransferProgress?: (progress:DownloadProgress)=>void;
+  onTransferStatus?: (id:string,status:DownloadStatus)=>void;
   onUpdateProgress?: (progress: UpdateAllProgress) => void;
   onStatusChange?: (progress: UpdateAllProgress) => void;
   stillEligible?: (source:TrackedSource,reviewedInstalled:string|null)=>boolean;
@@ -190,7 +192,7 @@ export function getMajorUpdates(
 export function createUpdateAllManager(dependencies: UpdateAllDependencies = {}) {
   const deps: UpdateAllDependencies = { ...dependencies };
   // Batch progress and single-download progress are different contracts.
-  const {onProgress:_progress,onStatusChange:_status,now,...downloadDeps}=deps;
+  const {onProgress:_progress,onStatusChange:_status,onTransferProgress,onTransferStatus,now,...downloadDeps}=deps;
   let activeReview:{id:string;installed:string|null}|undefined;
   const eligibleNow=(source:TrackedSource,installed:string|null):boolean=>{
     try{return !deps.stillEligible||deps.stillEligible(snapshotCatalog([source])[0],installed)===true;}
@@ -201,6 +203,8 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
   };
   const downloadManager = createDownloadManager({
     ...downloadDeps,
+    onProgress:progress=>{if(progress.downloadId===currentId)notifyObserver(onTransferProgress,{...progress});},
+    onStatusChange:(id,status)=>{if(id===currentId)notifyObserver(onTransferStatus?s=>onTransferStatus(id,s):undefined,status);},
     installedVersion:source=>activeReview?.id===source.id?activeReview.installed:deps.installedVersion?.(source),
     validateBeforeMutation:async(source,historical)=>{
       requireCurrentReview(source);

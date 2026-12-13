@@ -109,17 +109,21 @@ fn exact_links(root:&Path,unit:&Path,id:&str,target:&str,enabled:bool,ctx:&Conte
     }
     if found!=enabled{return Err("Native enablement and the exact install link disagree.".into());}Ok(())
 }
+fn loaded_definition_current(value:&str)->bool{value=="no"}
+#[cfg(test)]
+#[test]
+fn runtime_requires_current_loaded_definition(){assert!(loaded_definition_current("no"));for value in ["yes","","unknown"]{assert!(!loaded_definition_current(value));}}
 pub fn review(ctx:&Context<'_>,id:&str)->Result<Entry,String>{
     if !cfg!(target_os="linux")||!unit_name(id){return Err("Only ordinary non-template user services can be reviewed.".into());}
     let exe=systemctl()?;
-    let raw=ctx.command(exe,&["--user","show","--no-pager","--property=Id,Names,LoadState,UnitFileState,FragmentPath,DropInPaths,ActiveState,TriggeredBy,RequiredBy,PartOf,BoundBy,ConsistsOf","--",id])?;
+    let raw=ctx.command(exe,&["--user","show","--no-pager","--property=Id,Names,LoadState,UnitFileState,FragmentPath,DropInPaths,ActiveState,TriggeredBy,RequiredBy,PartOf,BoundBy,ConsistsOf,NeedDaemonReload","--",id])?;
     let p=properties(&raw)?;
     let v=|key:&str|p.get(key).copied().unwrap_or("");
     let file_rows=ctx.command(exe,&["--user","list-unit-files","--no-legend","--no-pager","--full","--",id])?;
     let mut matching=file_rows.lines().filter_map(|line|{let mut fields=line.split_whitespace();let name=fields.next()?;let state=fields.next()?;if name==id{Some(state)}else{None}});
     let configured=matching.next().ok_or("Exact unit-file state is unavailable.")?;
     if matching.next().is_some(){return Err("Ambiguous unit-file state.".into());}
-    for required in ["Id","Names","LoadState","UnitFileState","FragmentPath","DropInPaths","ActiveState","TriggeredBy","RequiredBy","PartOf","BoundBy","ConsistsOf"]{if !p.contains_key(required){return Err("Incomplete native service evidence.".into());}}
+    for required in ["Id","Names","LoadState","UnitFileState","FragmentPath","DropInPaths","ActiveState","TriggeredBy","RequiredBy","PartOf","BoundBy","ConsistsOf","NeedDaemonReload"]{if !p.contains_key(required){return Err("Incomplete native service evidence.".into());}}
     if v("Id")!=id||v("Names")!=id||v("LoadState")!="loaded"||!matches!(configured,"enabled"|"disabled")||["DropInPaths","TriggeredBy","RequiredBy","PartOf","BoundBy","ConsistsOf"].iter().any(|key|!v(key).is_empty()){return Err("Service aliases, activation dependencies, drop-ins or protected states need native review.".into());}
     let root=user_config()?;let path=root.join(id);
     if Path::new(v("FragmentPath"))!=path||!user_file(&path)||std::fs::canonicalize(&path).ok().as_deref()!=Some(path.as_path()){return Err("Service is not an exact user-owned local unit definition.".into());}
@@ -131,8 +135,9 @@ pub fn review(ctx:&Context<'_>,id:&str)->Result<Entry,String>{
     exact_links(&root,&path,id,&target,configured=="enabled",ctx)?;
     let mut row=readonly("systemd-user",id,id,"user","service",&target,configured,v("ActiveState"),"");
     row.can_toggle=true;row.limitation=None;
-    if simple_runtime_unit(&text){row.runtime_actions=runtime_actions(&row.runtime);}
-    row.revision=Some(format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,configured,v("FragmentPath"),&target,&text)).map_err(|_|"Cannot encode unit evidence.")?)));
+    if loaded_definition_current(v("NeedDaemonReload"))&&simple_runtime_unit(&text){row.runtime_actions=runtime_actions(&row.runtime);}
+    if !loaded_definition_current(v("NeedDaemonReload")){row.limitation=Some("The systemd manager needs a daemon reload. Reload through native systemd controls and review again before runtime actions.".into());}
+    row.revision=Some(format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,configured,v("FragmentPath"),&target,&text,v("NeedDaemonReload"))).map_err(|_|"Cannot encode unit evidence.")?)));
     Ok(row)
 }
 pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry,String>{
@@ -140,6 +145,7 @@ pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry
     if before.revision.as_deref()!=Some(revision){return Err("User unit changed; review again.".into());}
     let expected=if enabled{"enabled"}else{"disabled"};
     if before.configured==expected{return Ok(before);}
+    ctx.mutation_boundary()?;
     ctx.command(systemctl()?,&["--user",if enabled{"enable"}else{"disable"},"--no-reload","--",id]).map_err(|_|"Native enablement command did not complete; refresh before retrying.")?;
     let after=review(ctx,id).map_err(|_|"Native operation requires reconciliation; refresh before retrying.")?;
     if after.configured!=expected{return Err("Native service configuration was not confirmed.".into());}
@@ -148,6 +154,7 @@ pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry
 pub fn runtime_action(ctx:&Context<'_>,id:&str,revision:&str,expected_runtime:&str,action:&str)->Result<Entry,String>{
     let before=review(ctx,id)?;
     if before.revision.as_deref()!=Some(revision)||before.runtime!=expected_runtime||!before.runtime_actions.iter().any(|a|a==action){return Err("Service state or definition changed; review again.".into());}
+    ctx.mutation_boundary()?;
     ctx.command(systemctl()?,&["--user","--no-ask-password",action,"--",id]).map_err(|_|"Runtime action did not complete; refresh before retrying.")?;
     let after=review(ctx,id).map_err(|_|"Runtime action requires reconciliation; refresh before retrying.")?;
     if after.revision!=before.revision||after.runtime!=if action=="stop"{"inactive"}else{"active"}{return Err("Expected runtime state or unchanged configuration could not be verified.".into());}
