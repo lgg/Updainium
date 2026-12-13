@@ -9,7 +9,7 @@ const tag=documentationTag;
 const asset=name=>({name,browser_download_url:"https://github.com/lgg/Updainium/releases/download/"+tag+"/"+name,digest:"sha256:"+"a".repeat(64)});
 const release=()=>({draft:false,prerelease:false,tag_name:tag,assets:[asset("Updainium_x64_portable.zip"),asset("SHA256SUMS")]});
 test("explicit English overrides stored Russian and preserves deep links",()=>{assert.equal(resolveLocale("en","ru"),"en");assert.equal(resolveLocale("invalid","ru"),"en");assert.equal(resolveLocale(null,"ru"),"ru");assert.equal(localLink("https://lgg.github.io/Updainium/guide/#themes","en"),"https://lgg.github.io/Updainium/guide/?lang=en#themes");});
-test("only exact stable Windows x64 assets with digests are selectable",()=>{assert.ok(selectPackage(release(),"windows","x64"));for(const [os,arch] of [["windows","arm64"],["macos","x64"],["linux","x64"],["other","x64"]])assert.equal(selectPackage(release(),os,arch),null);for(const mutate of [r=>r.draft=true,r=>r.prerelease=true,r=>r.assets[0].digest=null,r=>r.assets[0].browser_download_url="https://evil.example/zip",r=>r.assets.push(r.assets[0]),r=>r.assets.pop(),r=>r.tag_name="v2.0.3"]){const r=release();mutate(r);assert.equal(selectPackage(r,"windows","x64"),null);}});
+test("only exact stable Windows x64 assets with digests are selectable",()=>{assert.ok(selectPackage(release(),"windows","x64"));for(const [os,arch] of [["windows","arm64"],["macos","x64"],["linux","x64"],["other","x64"]])assert.equal(selectPackage(release(),os,arch),null);for(const mutate of [r=>r.draft=true,r=>r.prerelease=true,r=>r.assets[0].digest=null,r=>r.assets[0].browser_download_url="https://evil.example/zip",r=>r.assets.push(r.assets[0]),r=>r.assets.pop(),r=>r.tag_name="v2.0.4"]){const r=release();mutate(r);assert.equal(selectPackage(r,"windows","x64"),null);}});
 test("mobile and ambiguous architecture do not select a desktop package",()=>{assert.equal(suggestPlatform("Mozilla Android Linux aarch64").os,"other");assert.equal(suggestPlatform("Mozilla Macintosh Intel Mac OS X",5).os,"other");assert.equal(suggestPlatform("Mozilla Windows NT 10.0").arch,"unknown");});
 test("static output has valid local assets, routes and synchronized search",async()=>{const {out,links,sections}=await buildSite();try{assert.ok(links>=50);assert.ok(sections>=20);const index=await readFile(join(out,"search.json"),"utf8");assert.equal(index,await readFile(new URL("../site/search.json",import.meta.url),"utf8"));assert.ok(JSON.parse(index).some(x=>x.path==="guide/#themes"));await readFile(join(out,".nojekyll"));for(const path of ["index.html","guide/index.html","developers/index.html","catalogs/index.html"]){const html=await readFile(join(out,path),"utf8");assert.match(html,/<main id="main" tabindex="-1"/);assert.match(html,/<a class="skip" href="#main">/);}}finally{await rm(out,{recursive:true,force:true});}});
 
@@ -40,20 +40,20 @@ test("static publication excludes unlisted source files",async()=>{
 
 test("published rendering requires release identity and removes candidate wording and mutable links",async()=>{
  const sha="a".repeat(40);
- assert.equal(checkPublishedRelease("2.0.2",release(),sha,sha),tag);
+ assert.equal(checkPublishedRelease("2.0.3",release(),sha,sha),tag);
  assert.throws(()=>checkPublishedRelease("2.0.0",release(),sha,sha));
- assert.throws(()=>checkPublishedRelease("2.0.2",release(),sha,"b".repeat(40)));
- const draft=release();draft.draft=true;assert.throws(()=>checkPublishedRelease("2.0.2",draft,sha,sha));
+ assert.throws(()=>checkPublishedRelease("2.0.3",release(),sha,"b".repeat(40)));
+ const draft=release();draft.draft=true;assert.throws(()=>checkPublishedRelease("2.0.3",draft,sha,sha));
  assert.throws(()=>renderPublishedPage("New unreviewed candidate wording",tag));
  assert.throws(()=>renderPublishedPage("Documentation","v2.0.1"));
  const {out}=await buildSite(undefined,{releaseTag:tag});
  try{
   for(const path of ["index.html","guide/index.html","developers/index.html","catalogs/index.html"]){
    const html=await readFile(join(out,path),"utf8");
-   assert.doesNotMatch(html,/candidate|v2\.0\.[01]|\/(?:blob|tree)\/(?:master|develop\/v1\.8\.0-core-management)\//i);
+   assert.doesNotMatch(html,/candidate|v2\.0\.[012]|\/(?:blob|tree)\/(?:master|develop\/v1\.8\.0-core-management)\//i);
   }
-  assert.match(await readFile(join(out,"guide/index.html"),"utf8"),/blob\/v2\.0\.2\/docs\/themes\.md/);
-  assert.doesNotMatch(await readFile(join(out,"search.json"),"utf8"),/candidate|v2\.0\.[01]/i);
+  assert.match(await readFile(join(out,"guide/index.html"),"utf8"),/blob\/v2\.0\.3\/docs\/themes\.md/);
+  assert.doesNotMatch(await readFile(join(out,"search.json"),"utf8"),/candidate|v2\.0\.[012]/i);
  }finally{await rm(out,{recursive:true,force:true});}
 });
 
@@ -74,7 +74,7 @@ test("all shared routes use the same accessible chrome and full locale metadata"
 });
 
 test("stable portable name works for all versions; matching legacy alias is accepted but conflicts fail closed",()=>{
- const canonical="Updainium_x64_portable.zip",legacy="Updainium_2.0.2_x64_portable.zip";
+ const canonical="Updainium_x64_portable.zip",legacy="Updainium_2.0.3_x64_portable.zip";
  const r=release();r.assets[0]=asset(canonical);assert.equal(selectPackage(r,"windows","x64")?.asset.name,canonical);
  r.assets.push(asset(legacy));assert.equal(selectPackage(r,"windows","x64")?.asset.name,canonical);
  r.assets[2].digest="sha256:"+"b".repeat(64);assert.equal(selectPackage(r,"windows","x64"),null);
@@ -103,17 +103,17 @@ test("reviewed site version matches the release manifests without accepting a di
  const pkg=JSON.parse(await readFile(new URL("../package.json",import.meta.url),"utf8"));
  assert.equal(documentationTag,"v"+pkg.version);
  assert.throws(()=>renderPublishedPage("Documentation","v2.0.1"));
- assert.throws(()=>renderPublishedPage("Documentation","v2.0.3"));
+ assert.throws(()=>renderPublishedPage("Documentation","v2.0.4"));
  assert.throws(()=>renderPublishedPage('<a href="https://github.com/lgg/Updainium/blob/develop/v1.8.0-core-management/docs/themes.md">old</a>',documentationTag));
 });
 
 test("master publication admits only a matching stable release ancestor and pins current documentation",async()=>{
  const head="b".repeat(40),releaseHead="a".repeat(40);
- assert.deepEqual(checkPublishedMaster("2.0.2",release(),head,releaseHead,true),{releaseTag:tag,docRef:head});
- assert.throws(()=>checkPublishedMaster("2.0.2",release(),head,releaseHead,false));
- assert.throws(()=>checkPublishedMaster("2.0.2",release(),"master",releaseHead,true));
- assert.throws(()=>checkPublishedMaster("2.0.2",release(),head,"bad",true));
- const draft=release();draft.draft=true;assert.throws(()=>checkPublishedMaster("2.0.2",draft,head,releaseHead,true));
+ assert.deepEqual(checkPublishedMaster("2.0.3",release(),head,releaseHead,true),{releaseTag:tag,docRef:head});
+ assert.throws(()=>checkPublishedMaster("2.0.3",release(),head,releaseHead,false));
+ assert.throws(()=>checkPublishedMaster("2.0.3",release(),"master",releaseHead,true));
+ assert.throws(()=>checkPublishedMaster("2.0.3",release(),head,"bad",true));
+ const draft=release();draft.draft=true;assert.throws(()=>checkPublishedMaster("2.0.3",draft,head,releaseHead,true));
  assert.throws(()=>renderPublishedPage("Documentation",tag,"master"));
  const {out}=await buildSite(undefined,{releaseTag:tag,docRef:head});
  try{
@@ -121,4 +121,18 @@ test("master publication admits only a matching stable release ancestor and pins
   assert.ok(html.includes("/blob/"+head+"/docs/themes.md"));
   assert.doesNotMatch(html,/candidate|not yet released|\/blob\/master\//i);
  }finally{await rm(out,{recursive:true,force:true});}
+});
+
+
+test("catalog documentation describes the reviewed persistent private cache instead of obsolete session-only storage",async()=>{
+ for(const path of ["guide/index.html","catalogs/index.html"]){
+  const html=await readFile(new URL("../site/"+path,import.meta.url),"utf8");
+  assert.match(html,/device-local cache/);
+  assert.doesNotMatch(html,/session-only|current session|session cache/i);
+ }
+ const index=await readFile(new URL("../site/search.json",import.meta.url),"utf8");
+ assert.doesNotMatch(index,/session-only|current session|session cache/i);
+ const guide=await readFile(new URL("../docs/catalogs-and-pages.md",import.meta.url),"utf8");
+ assert.match(guide,/user-bound DPAPI/);
+ assert.doesNotMatch(guide,/memory-only|Deploy from a branch/i);
 });

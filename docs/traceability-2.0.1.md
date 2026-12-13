@@ -480,3 +480,23 @@ Source range `c2e7b1a..88c04d2` tightens portable repository identity validation
 ## Follow-up audit evidence — URL parity and release-link/Gist selection tests
 
 Source range `7adda02..1add729` adds shared raw URL admission and distinct encoded release-link budget (10-05/14-05). Actual local exact-blob run 14/14: releaseLinks 6, backupInput 4, gists 4. No full checkout, native compile, mounted WebView, site build or Backup/Gist canonical hash suite; all eight missing criteria and 13 native owner-dependent rows retain their existing acceptance boundaries. No CI, merge or release; no classification promotion (94/115).
+
+
+## v2.0.3 automated evidence reconciliation (2026-12-13)
+
+Historical classifications remain traceable: 115 inherited rows (92 implemented source, 2 conditional decisions, 13 owner-dependent native, 8 missing/evidence), and 39 child rows. The prior 109 remediation dispositions are not equivalent to 109 end-to-end acceptances. The table below supersedes outdated statements about unexecuted Windows tests, not the remaining device or whole-tree audit gates.
+
+Exact candidate 00d69999ff0f3343516133350851c7eda1034e1f; request e3e204272ef870d01d02af9a098e76783f1dfd48; [CI 49070516978](https://github.com/lgg/Updainium/actions/runs/49070516978). Frontend typecheck 0 errors/warnings; 771 application JS, 30 release contracts, 13 site contracts and 366 Rust tests passed. Four new native CLI tests executed. Prior stable v2.0.2 has green exact-ZIP integrations (49065108529); v2.0.3 packaging/integration is not inferred from that earlier release.
+
+| Historical evidence gap | Current verified status | Remaining boundary |
+| --- | --- | --- |
+| 9-04 | v2.0.2 exact ZIP Ghost, portable and reclaim integration passed; v2.0.3 native suite passed | New ZIP integration and manual other platforms |
+| 14-05 / 15-05 | Full configured JS/Rust backup and Gist suites passed in v2.0.3; regression logs include redaction, legacy input, identity, consent, account binding, restore, revision and canonical hash | Live authenticated/device behavior #24 |
+| 18-89 / 18-96 | Full JS/Rust inventory/startup suites passed; logs include partial inventory, stale request rejection, exact ownership, case aliases and retained route state | Native device and mounted GUI #24 |
+| 10-05 | Release link regressions passed, including exact provider/tag and ContextMenuManager explicit managed selection | Mounted UI keyboard/theme/layout #24 |
+| 18-68 / 23-01–09 | Master-only Pages workflow merged #32, previous static build verified 132 links and 25 sections; v2.0.3 site suite passed before this docs-only correction | Actual Pages source setting/live acceptance #24; corrected website content needs its own targeted static test |
+| 18-58 / 18-63 / 18-107 | Recovered multi-manager search and exact untracked package update queries; alias, identity, partial evidence and ordered independent outcomes tested in native suite | Actual packaged CLI integration and enabled device managers |
+| 22-01–11 | Source recheck confirms dedicated vault credentials, explicit reviewed offline scope, device-local protected snapshot, conditional requests, per-scope revocation and prior baseline for diff; existing frontend/native fixtures passed. Fixed obsolete session-only descriptions in guide and site. | Live account rotation/revocation/restart/UI #24; no claim that every criterion has independent end-to-end proof |
+| 18-110 / 26-01–09 / A01–A109 | Previous source matrix and targeted audit retained; current automated suites passed; complete current candidate diff inspected | Whole-project semantic sign-off remains open in #18, actual GUI #24 |
+
+No product source, dependency, packaging or integration input was changed by this documentation-only follow-up. Site contracts alone need re-evaluation for changed website inputs. Do not repeat successful binary stages.

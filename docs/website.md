@@ -1,6 +1,6 @@
 # Official website source and master-based publication
 
-The English static site is under site/. Public URL: https://lgg.github.io/Updainium/. The verified stable Windows x64 Portable v2.0.2 release is published. Website deployment is independent of the application CI and must be confirmed live.
+The English static site is under site/. Public URL: https://lgg.github.io/Updainium/. Stable Windows x64 Portable packages are published through the independent release workflow. The download panel exposes only the verified public stable release. Website deployment is independent of the application CI and must be confirmed live.
 
 Run `node scripts/build-site.mjs` with the existing Node.js toolchain. It creates a fresh temporary directory with static Pages output, copies six historical screenshots from static/, includes the canonical theme example, generates search from current HTML, checks relative routes/assets/anchors, and writes .nojekyll. Only an explicit list of public files is copied; unlisted source files (including .env) are excluded. No dependencies or network. Run `node --test tests/site.test.mjs` independently or as part of npm test. Serve the resulting directory with a local static HTTP server.
 

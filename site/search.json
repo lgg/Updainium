@@ -42,7 +42,7 @@
   {
     "title": "User guide — Collections and subscriptions",
     "path": "guide/#catalogs",
-    "text": "Collections and subscriptions The v2.0.2 candidate supports reviewed JSON collections. Open Catalogs, preview a public URL or a private GitHub file, select one compatible variant per app, then explicitly add or subscribe. Review additions, changes and removals; optionally enable refresh and new-entry notifications. Private offline preview is opt-in and session-only; revocation blocks stale content. Restored public subscriptions are paused. No automatic installation. See the publisher guide for the current contract and limitations."
+    "text": "Collections and subscriptions The v2.0.3 candidate supports reviewed JSON collections. Open Catalogs, preview a public URL or a private GitHub file, select one compatible variant per app, then explicitly add or subscribe. Review additions, changes and removals; optionally enable refresh and new-entry notifications. Private offline preview is opt-in for a reviewed credential scope; accepted snapshots use a protected device-local cache and known revocation blocks stale content. Restored public subscriptions are paused. No automatic installation. See the publisher guide for the current contract and limitations."
   },
   {
     "title": "User guide — Themes and appearance",
@@ -97,7 +97,7 @@
   {
     "title": "Catalog publisher guide — Versioned JSON contract",
     "path": "catalogs/#contract",
-    "text": "Versioned JSON contract Available in v2.0.2. Catalog previews and subscriptions never grant automatic installation. A manifest uses format updainium-catalog , version 1, stable catalog ID, name, author, app records, variants and named collections. Collections refer to app IDs and optional nested group IDs. Maximum 512 KiB, 500 apps, 1000 variants, depth 8. Unknown fields and cyclic references are rejected. Download the example manifest · JSON schema"
+    "text": "Versioned JSON contract Available in v2.0.3. Catalog previews and subscriptions never grant automatic installation. A manifest uses format updainium-catalog , version 1, stable catalog ID, name, author, app records, variants and named collections. Collections refer to app IDs and optional nested group IDs. Maximum 512 KiB, 500 apps, 1000 variants, depth 8. Unknown fields and cyclic references are rejected. Download the example manifest · JSON schema"
   },
   {
     "title": "Catalog publisher guide — Public hosting",
@@ -107,7 +107,7 @@
   {
     "title": "Catalog publisher guide — Private GitHub repository",
     "path": "catalogs/#private",
-    "text": "Private GitHub repository Use an existing GitHub API token with Contents: read permission for the chosen repository. Choose the shared Settings token or a dedicated read-only token for the exact repository/ref/path. Dedicated tokens are validated and saved in the OS vault, never in the manifest or URL. In Catalogs choose Private GitHub file, enter owner/private-catalog , the exact ref (for example main), and catalog.json . Review content before subscribing or adding. Private contents stay in memory; automatic refresh is opt-in and bound to the reviewed local credential. Reauthorize after changing credentials. Revoke pauses and clears evidence; a failed credential deletion is reported. Offline preview requires explicit opt-in and an already-reviewed scope and lasts only for the current session. A catalog token does not authorize separate release repositories. Private references and contents are not exported with subscription backups. Do not publish private URLs without permission."
+    "text": "Private GitHub repository Use an existing GitHub API token with Contents: read permission for the chosen repository. Choose the shared Settings token or a dedicated read-only token for the exact repository/ref/path. Dedicated tokens are validated and saved in the OS vault, never in the manifest or URL. In Catalogs choose Private GitHub file, enter owner/private-catalog , the exact ref (for example main), and catalog.json . Review content before subscribing or adding. Private contents stay in memory; automatic refresh is opt-in and bound to the reviewed local credential. Reauthorize after changing credentials. Revoke pauses and clears evidence; a failed credential deletion is reported. Offline preview requires explicit opt-in and an already-reviewed scope; accepted snapshots persist in a bounded device-local cache. A catalog token does not authorize separate release repositories. Private references and contents are not exported with subscription backups. Do not publish private URLs without permission."
   },
   {
     "title": "Catalog publisher guide — Platform variants and collections",
@@ -117,7 +117,7 @@
   {
     "title": "Catalog publisher guide — Refresh and changes",
     "path": "catalogs/#refresh",
-    "text": "Refresh and changes Subscriptions are manual by default. Enable a custom hourly interval explicitly. Conditional ETag/Last-Modified requests avoid repeated content downloads where supported. Additions and changes are reviewed; removal and unsubscribe never remove a tracked application. A public failed refresh keeps the last known good preview. Known private revocation or credential changes prevent stale private access; offline transport failures may use explicitly authorized session cache. New-entry notifications are opt-in, generic and deduplicated; permission is never requested during background refresh. A missing baseline does not imply new entries."
+    "text": "Refresh and changes Subscriptions are manual by default. Enable a custom hourly interval explicitly. Conditional ETag/Last-Modified requests avoid repeated content downloads where supported. Additions and changes are reviewed; removal and unsubscribe never remove a tracked application. A public failed refresh keeps the last known good preview. Known private revocation or credential changes prevent stale private access; offline transport failures may use explicitly authorized device-local cache. New-entry notifications are opt-in, generic and deduplicated; permission is never requested during background refresh. A missing baseline does not imply new entries."
   },
   {
     "title": "Catalog publisher guide — Troubleshooting",

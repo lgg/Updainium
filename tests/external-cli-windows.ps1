@@ -34,7 +34,7 @@ try {
     Assert ($LASTEXITCODE -eq 0 -and $version -ceq $expectedVersion -and $cap.appVersion -ceq $expectedVersion) 'CLI version differs from candidate manifests'
     Assert ($cap.portable -eq $true -and ($cap.portableFormats -join ',') -ceq 'zip,standalone-exe') 'Incorrect Windows portable capability contract'
     Assert ($cap.liveCheck.command -ceq 'check' -and $cap.liveCheck.installs -eq $false -and ($cap.liveCheck.scopes -join ',') -ceq 'all,favorites,id' -and $cap.automationTick.requiresOwnedScheduler -eq $true) 'Incorrect headless execution capability contract'
-    foreach ($verb in @('managers','history')) { Assert ($cap.readOnly -ccontains $verb) "Missing read-only command: $verb" }
+    foreach ($verb in @('managers','history','manager-search-many','manager-check-update')) { Assert ($cap.readOnly -ccontains $verb) "Missing read-only command: $verb" }
     foreach ($verb in @('release-history','release-review','queue-review','queue-pause','queue-resume','queue-cancel','queue-skip','migration-review')) { Assert ($cap.interactive -ccontains $verb) "Missing interactive command: $verb" }
     foreach ($verb in @('queue-pause','queue-resume','queue-cancel','queue-skip')) { Assert ($cap.requiresConfirmation -ccontains $verb) "Missing confirmation policy: $verb" }
     $managerList = Read-Cli @('managers','--json')
@@ -49,7 +49,13 @@ try {
         $managerExit = $LASTEXITCODE
         Assert ((Get-Content -LiteralPath $stderr -Raw) -match 'read-only') 'Live manager denial did not identify the read-only override'
         Assert ($managerExit -eq 4 -and -not (($managerResult | Out-String).Trim())) 'Read-only override admitted a live manager query'
-        foreach ($argsToReject in @(@('queue-pause','--id','app'),@('queue-skip'),@('migration-review','--id','../bad'))) {
+        foreach ($queryArgs in @(@('manager-search-many','winget,scoop','curl'),@('package-search-many','winget,scoop','curl','--json'),@('manager-check-update','ext-test','source','user','app'),@('package-update','ext-test','source','user','app','--json'))) {
+            $queryResult = & $cli @queryArgs 2>$stderr
+            $queryExit = $LASTEXITCODE
+            Assert ($queryExit -eq 4 -and -not (($queryResult | Out-String).Trim())) 'New live query accepted a read-only override'
+            Assert ((Get-Content -LiteralPath $stderr -Raw) -match 'read-only') 'Missing override denial diagnostic'
+        }
+        foreach ($argsToReject in @(@('queue-pause','--id','app'),@('queue-skip'),@('migration-review','--id','../bad'),@('manager-search-many','winget,winget','curl'),@('package-update','ext-test','source','user','app','--force'))) {
             $null = & $cli @argsToReject 2>$null
             Assert ($LASTEXITCODE -eq 2) 'Malformed queue or migration command accepted'
         }
