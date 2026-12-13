@@ -291,7 +291,7 @@ If the catalog cannot be read or validated, automatic writes are blocked. Restor
 
 Current releases are Windows x64 Portable ZIP only. The single explicitly authorized release pipeline uses GitHub-hosted `windows-2022`, exact merged-tree verification and publication without rebuilding. Linux and macOS binaries are deferred; no additional platform builds are enabled. See [release procedure](RELEASE.md).
 
-For repositories with platform-specific release tags, the GitHub release check searches the latest 100 releases in the selected channel and chooses the newest one that contains a compatible asset. For example, [Leaf](https://github.com/lgg/leaf/releases) uses Windows and Linux release candidates; select Pre-release and the Windows portable ZIP. Stable mode never silently switches to preview releases.
+For repositories with platform-specific release tags, the built-in provider release check searches up to five bounded pages (up to 500 releases), then selects the newest eligible release with a compatible asset. An incomplete search is reported explicitly rather than as proof that no update exists. For example, [Leaf](https://github.com/lgg/leaf/releases) uses Windows and Linux release candidates; select Pre-release and the Windows portable ZIP. Stable mode never silently switches to preview releases.
 
 Installed applications expose a separate Open action. On Windows, managed portable applications are checked by executable path: an existing visible window is restored and focused when Windows permits it; an already running background-only application is not started again. Release errors are shown in the detail view rather than looking like an unchecked repository.
 
