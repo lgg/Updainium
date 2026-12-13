@@ -7,7 +7,7 @@
 
 Updainium combines optional native package manager tracking, unified search, authenticated release sources, portable preference backups and opt-in Gist synchronization with new startup and storage management. A desktop updater based on [livrasand/Updainium](https://github.com/livrasand/Updainium), extended with managed Windows portable ZIP and Linux AppImage installations and external launcher integration. Download the current stable Windows x64 portable release below.
 
-[![Windows release pipeline](https://github.com/lgg/Updainium/actions/workflows/release-candidate.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/release-candidate.yml)
+[![Windows verification](https://github.com/lgg/Updainium/actions/workflows/audit-candidate.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/audit-candidate.yml)
 
 **Release status:** This source tree targets 2.0.2. The download links point to the [latest published stable release](https://github.com/lgg/Updainium/releases/latest), which may precede the source version. [Previous successful Windows audit](https://github.com/lgg/Updainium/actions/runs/49057829073).
 

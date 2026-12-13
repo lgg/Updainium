@@ -1,39 +1,61 @@
-name: Promote verified Windows portable
+name: Publish existing verified Windows portable
 
 on:
   push:
     branches: ['release/**']
     paths: [.github/release-request.json]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable release tag matching master version
+        required: true
+        type: string
+      verification_run:
+        description: Optional prior verification run ID (otherwise discover automatically)
+        required: false
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: updainium-windows-release
   cancel-in-progress: false
 
+env:
+  RELEASE_CHANNEL: stable
+  VITE_RELEASE_CHANNEL: stable
+  RELEASE_MODE: ${{ github.event_name == 'workflow_dispatch' && 'master' || 'pr' }}
+  RELEASE_TAG: ${{ inputs.tag || '' }}
+  VERIFICATION_RUN: ${{ inputs.verification_run || '' }}
+
 jobs:
-  publish:
-    name: Promote existing verified ZIP without rebuilding
-    if: ${{ github.repository == 'lgg/Updainium' && github.actor == github.repository_owner && contains(github.event.head_commit.message, '[verify windows release]') }}
+  preflight:
+    name: Authorize publication and locate compatible verified ZIP
     runs-on: windows-2022
     timeout-minutes: 15
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
       actions: read
+      pull-requests: read
+    if: ${{ github.repository == 'lgg/Updainium' && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[verify windows release]')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')) }}
+    outputs:
+      tree: ${{ steps.identity.outputs.tree }}
+      plan: ${{ steps.evidence.outputs.plan }}
     defaults:
       run:
         shell: powershell
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
-      - name: Validate isolated release authorization
+      - name: Validate isolated exact release request
+        if: ${{ github.event_name == 'push' }}
         env:
           REQUEST_PARENT: ${{ github.event.before }}
         run: |
@@ -44,14 +66,58 @@ jobs:
           $paths = @(git diff --name-only HEAD^ HEAD)
           if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 1 -or $paths[0] -cne '.github/release-request.json' -or
               $request.schema -ne 4 -or $request.profile -cne 'windows-portable' -or
-              $request.sourceSha -cnotmatch '^[0-9a-f]{40}$' -or $request.sourceSha -cne $parent -or $parent -cne $env:REQUEST_PARENT) {
-            throw 'Release request must be an isolated authorization commit.'
+              $request.sourceSha -cnotmatch '^[0-9a-f]{40}$' -or $request.baseSha -cnotmatch '^[0-9a-f]{40}$' -or
+              $request.sourceSha -cne $parent -or $parent -cne $env:REQUEST_PARENT) {
+            throw 'Release request must be an isolated commit authorizing the exact preceding candidate.'
           }
-      - name: Locate and download existing verified artifact
+      - name: Verify publication target and stable version
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node.exe scripts/reuse-windows-run.mjs download "$env:RUNNER_TEMP/updainium-promotion"
-      - name: Merge equivalent application inputs and publish unchanged ZIP
+        run: node.exe scripts/publish-windows-release.mjs --preflight
+      - name: Emit authorization checkout identity
+        id: identity
+        run: node.exe scripts/release-artifacts.mjs preflight-output
+      - name: Require compatible previously tested artifact
+        id: evidence
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node.exe scripts/publish-windows-release.mjs "$env:RUNNER_TEMP/updainium-promotion"
+        run: node.exe scripts/ci-evidence.mjs require-published-proof
+
+  publish:
+    name: Publish existing ZIP without rebuilding or testing
+    needs: preflight
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: read
+    defaults:
+      run:
+        shell: powershell
+    env:
+      CI_PLAN: ${{ needs.preflight.outputs.plan }}
+      EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Set runner-local artifact path
+        run: |
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "PACKAGE_DIR=${{ runner.temp }}/updainium-publish-${{ github.run_id }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
+      - name: Download original verified artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node.exe scripts/ci-evidence.mjs restore package "$env:PACKAGE_DIR"
+      - name: Verify original ZIP and checksum bytes
+        id: proof
+        run: node.exe scripts/ci-evidence.mjs adopt-package "$env:PACKAGE_DIR"
+      - name: Publish the existing verified ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_ZIP_SHA256: ${{ steps.proof.outputs.zip_sha256 }}
+          VERIFIED_CHECKSUMS_SHA256: ${{ steps.proof.outputs.checksums_sha256 }}
+        run: node.exe scripts/publish-windows-release.mjs "$env:PACKAGE_DIR"

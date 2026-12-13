@@ -2,9 +2,9 @@ import { readFile, readdir, lstat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import {cargoPackageVersion,validateRequest,validateArtifactProof,verifyCheckout,root} from "./release-gate.mjs";
-import {inspectPromotion,mergePromoted,verifyPromotedMerge,requireEquivalent} from "./promotion-gate.mjs";
+import {cargoPackageVersion,validateRequest,inspectCandidate,mergeVerified,verifyMerged,verifyCheckout,root,stableVersion} from "./release-gate.mjs";
 import {execFileSync} from "node:child_process";
+import {publicationReady,fingerprint,localEntries,suites} from "./ci-evidence.mjs";
 
 const repo = process.env.GITHUB_REPOSITORY;
 const sha = process.env.GITHUB_SHA;
@@ -12,8 +12,9 @@ const token = process.env.GH_TOKEN;
 assert.equal(repo, "lgg/Updainium");
 assert.match(sha ?? "", /^[0-9a-f]{40}$/);
 assert.ok(token, "Missing scoped release token");
-const request = JSON.parse(await readFile(".github/release-request.json", "utf8"));
-const tag = request.tag;
+const masterMode=process.env.RELEASE_MODE==="master";
+const request=masterMode?null:JSON.parse(await readFile(".github/release-request.json","utf8"));
+const tag=masterMode?process.env.RELEASE_TAG:request.tag;
 const version = JSON.parse(await readFile("package.json", "utf8")).version;
 const lock = JSON.parse(await readFile("package-lock.json","utf8"));
 const tauri = JSON.parse(await readFile("src-tauri/tauri.conf.json","utf8"));
@@ -21,13 +22,16 @@ const cargo = await readFile("src-tauri/Cargo.toml","utf8");
 const cargoLock = await readFile("src-tauri/Cargo.lock","utf8");
 assert.equal(lock.version,version);assert.equal(lock.packages[""].version,version);assert.equal(tauri.version,version);
 for(const manifest of [cargo,cargoLock])assert.equal(cargoPackageVersion(manifest),version);
-validateRequest(request,version);
-assert.equal(process.env.GITHUB_REF,"refs/heads/"+request.branch);
+if(masterMode){
+ assert.match(version,stableVersion);
+ assert.equal(tag,"v"+version);
+ assert.equal(process.env.GITHUB_REF,"refs/heads/master");
+}else{
+ validateRequest(request,version);
+ assert.equal(process.env.GITHUB_REF,"refs/heads/"+request.branch);
+}
 const git=(...args)=>execFileSync("git",args,{encoding:"utf8"}).trim();
-verifyCheckout(git,sha);
-const digest=process.env.VERIFIED_INPUT_DIGEST;
-assert.match(process.env.VERIFIED_RUN_ID??"",/^[1-9]\d*$/,"Missing trusted verification run");
-requireEquivalent(sha,digest);
+const localTree=verifyCheckout(git,sha,process.env.EXPECTED_TREE||undefined);
 const zip = "Updainium_x64_portable.zip";
 async function api(path, { method = "GET", json, bytes, optional = false, upload = false } = {}) {
   const host = upload ? "https://uploads.github.com" : "https://api.github.com";
@@ -62,6 +66,33 @@ async function verifyTag(allowMissing,mergeSha){
  else assert.ok(allowMissing,"Release tag missing");
  return ref;
 }
+async function verifyMaster(){
+ const master=await api(root+"/git/ref/heads/master");
+ assert.equal(master.object.sha,sha,"Master changed during publication; review the new target");
+ return sha;
+}
+async function verifyTarget(target){
+ if(masterMode){assert.equal(target,sha);return verifyMaster();}
+ return verifyMerged(api,sha,localTree,request.baseSha,target,request);
+}
+const preflight=process.argv[2]==="--preflight";
+if(preflight){
+ const current=masterMode?{merged:await verifyMaster()}:await inspectCandidate(api,request,sha,localTree,{allowMerged:true});
+ const existing=await releasesForTag();
+ assert.ok(existing.length<=1,"Ambiguous release");
+ if(current.merged){
+  if(existing[0]){
+   assert.equal(existing[0].target_commitish,current.merged,"Existing release has another target");
+   assert.equal(existing[0].draft,true,"Release already public; verify read-only instead of rebuilding");
+  }
+  await verifyTag(true,current.merged);
+ }else{
+  assert.equal(existing.length,0,"Release already exists before merge");
+  assert.equal(await api(tagPath,{optional:true}),null,"Tag already exists before merge");
+ }
+ console.log("Verified release request identity and base; no mutations performed.");
+ process.exit(0);
+}
 const dir = process.argv[2];
 assert.ok(dir, "Missing candidate directory");
 assert.deepEqual((await readdir(dir)).sort(), [zip, "SHA256SUMS"].sort());
@@ -76,13 +107,23 @@ for (const name of fileNames) {
 }
 assert.equal(files.get("SHA256SUMS").bytes.toString("utf8").trim(), `${files.get(zip).digest}  ${zip}`);
 
-validateArtifactProof(files,zip,process.env);
-const candidate=await inspectPromotion(api,request,sha,digest);
+const plan=JSON.parse(process.env.CI_PLAN??"null");
+assert.ok(plan&&publicationReady(plan),"Missing compatible verified build evidence");
+const entries=localEntries();
+for(const stage of ["app","native","build","package",...suites]){
+ assert.equal(plan.keys[stage],fingerprint(entries,stage),"Publication inputs changed: "+stage);
+}
+for(const [name,expected] of [[zip,process.env.VERIFIED_ZIP_SHA256],["SHA256SUMS",process.env.VERIFIED_CHECKSUMS_SHA256]]){
+ assert.match(expected??"",/^[a-f0-9]{64}$/);
+ assert.equal(files.get(name).digest,expected,"Restored artifact bytes changed: "+name);
+}
+assert.equal(localTree,process.env.EXPECTED_TREE,"Authorized publication checkout changed");
+const candidate=masterMode?{merged:await verifyMaster()}:await inspectCandidate(api,request,sha,localTree,{allowMerged:true});
 if(!candidate.merged){
  assert.equal((await releasesForTag()).length,0,"Refusing to merge over an existing release");
  assert.equal(await api(tagPath,{optional:true}),null,"Refusing to merge over an existing tag");
 }
-const mergeSha=await mergePromoted(api,request,sha,digest);
+const mergeSha=masterMode?await verifyMaster():await mergeVerified(api,request,sha,localTree);
 await verifyTag(true,mergeSha);
 const existing = await releasesForTag();
 assert.ok(existing.length <= 1, "Ambiguous releases");
@@ -93,7 +134,7 @@ if (release) {
 } else {
   release = await api(root + "/releases", { method:"POST", json:{
     tag_name:tag, target_commitish:mergeSha, name:`Updainium ${version} — Windows x64 Portable`,
-    body:`Windows x64 portable ZIP (GUI + CLI). Extract into a separate directory and keep the updainium.portable marker beside both executables. Verify SHA256SUMS before running. Windows binaries are not Authenticode-signed. Published from the retained verified ZIP of run ${process.env.VERIFIED_RUN_ID}; equivalent application inputs merged via PR #${request.pr}; see the release documentation and changelog.`,
+    body:`Windows x64 portable ZIP (GUI + CLI). Extract into a separate directory and keep the updainium.portable marker beside both executables. Verify SHA256SUMS before running. Windows binaries are not Authenticode-signed. Reused verified Windows artifact ${plan.package.id} from Actions run ${plan.package.run} (source ${plan.package.head}); application inputs match the publication target ${mergeSha}. See the release documentation and changelog.`,
     draft:true, prerelease:false
   }});
 }
@@ -115,7 +156,7 @@ if(release.draft===false){
  assert.deepEqual(uploaded.map(a=>a.name).sort(),[...fileNames].sort());
  uploaded.forEach(row=>verifyAsset(row,true));
  await verifyTag(false,mergeSha);
- await verifyPromotedMerge(api,request,mergeSha,digest);
+ await verifyTarget(mergeSha);
  assert.equal((await api(root+"/releases/latest")).id,release.id,"Existing release is not the latest public stable release");
  console.log("Existing public release verified without mutation: "+release.html_url);
  process.exit(0);
@@ -130,12 +171,12 @@ for (const name of fileNames) {
 const uploaded = await assets();
 assert.deepEqual(uploaded.map(a=>a.name).sort(), fileNames.sort());
 uploaded.forEach(row=>verifyAsset(row));
-await verifyPromotedMerge(api,request,mergeSha,digest);
+await verifyTarget(mergeSha);
 if (!(await verifyTag(true,mergeSha))) {
   await api(root + "/git/refs", { method:"POST", json:{ref:"refs/tags/"+tag,sha:mergeSha} });
 }
 await verifyTag(false,mergeSha);
-await verifyPromotedMerge(api,request,mergeSha,digest);
+await verifyTarget(mergeSha);
 const published = await api(root + `/releases/${release.id}`, { method:"PATCH", json:{draft:false, prerelease:false, make_latest:"true"} });
 assert.equal(published.draft, false);
 assert.equal(published.prerelease, false);

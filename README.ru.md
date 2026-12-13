@@ -5,7 +5,7 @@
 
 # Updainium — форк lgg
 
-[Скачать Windows x64 Portable ZIP](https://github.com/lgg/Updainium/releases/latest/download/Updainium_x64_portable.zip) · [SHA256SUMS](https://github.com/lgg/Updainium/releases/latest/download/SHA256SUMS) · [Релизы](https://github.com/lgg/Updainium/releases) · [Windows CI](https://github.com/lgg/Updainium/actions/workflows/release-candidate.yml)
+[Скачать Windows x64 Portable ZIP](https://github.com/lgg/Updainium/releases/latest/download/Updainium_x64_portable.zip) · [SHA256SUMS](https://github.com/lgg/Updainium/releases/latest/download/SHA256SUMS) · [Релизы](https://github.com/lgg/Updainium/releases) · [Windows CI](https://github.com/lgg/Updainium/actions/workflows/audit-candidate.yml)
 
 **Статус:** версия исходного кода — 2.0.2. Ссылки на скачивание ведут на последний опубликованный стабильный релиз, который может отличаться от версии исходников. CI-артефакты не являются опубликованными релизами.
 
