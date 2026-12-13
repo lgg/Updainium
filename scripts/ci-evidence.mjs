@@ -104,7 +104,7 @@ export function eligibleRun(run){
 }
 export function makePlan(current,history,currentSource,legacyReferenceSource,now=Date.now()){
  const keys=Object.fromEntries(["app","native","build","package","contracts","site","security",...suites].map(s=>[s,fingerprint(current,s)]));
- const result={app:null,native:null,contracts:null,site:null,security:null,raw:null,package:null,suites:[],keys};
+ const result={app:null,native:null,contracts:null,site:null,security:null,securityCheckedAt:null,raw:null,package:null,suites:[],keys};
  const currentWorkflow=fileSha(current,workflowPath),currentPlanner=fileSha(current,"scripts/ci-evidence.mjs");
  let best=-1;
  for(const {run,entries,jobs,artifacts,workflowSource} of history){
@@ -119,7 +119,7 @@ export function makePlan(current,history,currentSource,legacyReferenceSource,now
   if(!job(jobs,"Verify exact authorized audit candidate"))continue;
   const security=job(jobs,"Locked dependency advisory and license evidence");
   const checked=Date.parse(security?.completed_at??"");
-  if(!result.security&&same("security")&&compatible("security")&&passed(security,"Review complete locked dependency graph")&&passed(security,"Retain dependency evidence")&&Number.isFinite(checked)&&checked<=now&&now-checked<=24*60*60*1000)result.security=run.id;
+  if(!result.security&&same("security")&&compatible("security")&&passed(security,"Review complete locked dependency graph")&&passed(security,"Retain dependency evidence")&&Number.isFinite(checked)&&checked<=now&&now-checked<=24*60*60*1000){result.security=run.id;result.securityCheckedAt=checked;}
   const front=jobs.find(j=>j.name==="Frontend typecheck and tests"&&["success","failure"].includes(j.conclusion));
   for(const [stage,actual,reused] of [["app","Run application JavaScript tests","Reuse application checks"],["contracts","Run release contract tests","Reuse release contracts"],["site","Run website contract tests","Reuse website contracts"]]){
    const legacyProof=legacyCompatible("frontend")&&passed(front,"Typecheck frontend")&&passed(front,"Run JavaScript tests once with coverage");
@@ -145,8 +145,9 @@ export function makePlan(current,history,currentSource,legacyReferenceSource,now
  result.packageComplete=!!result.package&&suites.every(s=>result.suites.includes(s));
  return result;
 }
-export function publicationReady(plan){
- return !!(plan.app&&plan.native&&plan.contracts&&plan.security&&plan.package&&suites.every(s=>plan.suites.includes(s)));
+export function publicationReady(plan,now=Date.now()){
+ const checked=plan.securityCheckedAt;
+ return !!(plan.app&&plan.native&&plan.contracts&&plan.security&&Number.isFinite(checked)&&checked<=now&&now-checked<=24*60*60*1000&&plan.package&&suites.every(s=>plan.suites.includes(s)));
 }
 async function request(path){
  const token=process.env.GH_TOKEN;assert.ok(token,"Missing Actions read token");

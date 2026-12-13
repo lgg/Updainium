@@ -83,7 +83,7 @@ test("publisher consumes prior proven bytes only, including after merge on maste
  assert.equal((release.match(/contents: write/g)||[]).length,1);
  assert.doesNotMatch(release,/^      PACKAGE_DIR: .*runner\.temp/m);
  const script=read("scripts/publish-windows-release.mjs");
- assert.match(script,/publicationReady\(plan\)/);assert.match(script,/fingerprint\(entries,stage\)/);
+ assert.match(script,/publicationReady\(plan\)/);assert.match(script,/fingerprint\(entries,stage\)/);assert.match(script,/"contracts","security",\.\.\.suites/);
  assert.match(script,/masterMode\?await verifyMaster\(\):await mergeVerified/);
  assert.doesNotMatch(script,/process\.env\.VERIFIED_TREE/);
  assert.match(script,/draft:true, prerelease:false/);
@@ -102,6 +102,7 @@ test("exact Windows portable package remains the sole deliverable and CLI runs o
  const cli=read("tests/external-cli-windows.ps1");
  assert.match(cli,/Extracted package did not resolve its own empty catalog/);
  assert.match(cli,/Read-only extracted package query created app-data/);
+ assert.match(cli,/\$cli --licenses/);assert.match(cli,/UPDAINIUM-RELEASE-NOTICES-V1/);
  assert.match(cli,/Live manager denial did not identify the read-only override/);
  assert.equal((audit.match(/tests\/external-cli-windows\.ps1 -CliPath/g)||[]).length,1);
 });

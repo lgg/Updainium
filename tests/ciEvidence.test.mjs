@@ -109,5 +109,9 @@ test("fresh exact dependency evidence is independently required for publication"
  const stale=jobs.map(j=>j.name==="Locked dependency advisory and license evidence"?{...j,completed_at:"2020-01-01T00:00:00Z"}:j);
  const old=makePlan(entries,[{...history[0],jobs:stale}]);assert.equal(old.security,null);assert.equal(old.raw.id,11);assert.equal(old.package.id,12);assert.ok(!publicationReady(old));
  const missing=makePlan(entries,[{...history[0],jobs:jobs.filter(j=>j.name!=="Locked dependency advisory and license evidence")}]);assert.equal(missing.security,null);assert.ok(!publicationReady(missing));
- assert.equal(makePlan(entries,history).security,123);
+ const fresh=makePlan(entries,history);assert.equal(fresh.security,123);
+ assert.ok(publicationReady(fresh,fresh.securityCheckedAt+24*60*60*1000));
+ assert.ok(!publicationReady(fresh,fresh.securityCheckedAt+24*60*60*1000+1));
+ assert.ok(!publicationReady({...fresh,securityCheckedAt:null}));
+ assert.ok(!publicationReady(fresh,fresh.securityCheckedAt-1));
 });

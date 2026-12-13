@@ -25,6 +25,11 @@ try {
     $empty = Read-Cli @('list','--json')
     Assert ($empty.state -ceq 'missing' -and @($empty.apps).Count -eq 0) 'Extracted package did not resolve its own empty catalog'
     Assert (!(Test-Path -LiteralPath $packageData)) 'Read-only extracted package query created app-data'
+    # Verify the actual downloadable CLI, not an optional packaging-only probe.
+    $notices = (& $cli --licenses | Out-String).Trim()
+    Assert ($LASTEXITCODE -eq 0 -and $notices.StartsWith('UPDAINIUM-RELEASE-NOTICES-V1') -and $notices.EndsWith('END UPDAINIUM-RELEASE-NOTICES-V1')) 'Packaged CLI lacks complete offline license evidence'
+    Assert ($notices.Contains('GNU GENERAL PUBLIC LICENSE') -and $notices.Contains('Mozilla Public License Version 2.0') -and $notices.Contains('SIL OPEN FONT LICENSE')) 'Missing required project, WASM or font license text'
+    Assert (!(Test-Path -LiteralPath $packageData)) 'Offline license read created app-data'
     $env:UPDAINIUM_CONFIG_DIR = $dir
     $stderr = Join-Path $dir 'manager-stderr.txt'
     $cap = Read-Cli @('capabilities','--json')
@@ -34,7 +39,7 @@ try {
     Assert ($LASTEXITCODE -eq 0 -and $version -ceq $expectedVersion -and $cap.appVersion -ceq $expectedVersion) 'CLI version differs from candidate manifests'
     Assert ($cap.portable -eq $true -and ($cap.portableFormats -join ',') -ceq 'zip,standalone-exe') 'Incorrect Windows portable capability contract'
     Assert ($cap.liveCheck.command -ceq 'check' -and $cap.liveCheck.installs -eq $false -and ($cap.liveCheck.scopes -join ',') -ceq 'all,favorites,id' -and $cap.automationTick.requiresOwnedScheduler -eq $true) 'Incorrect headless execution capability contract'
-    foreach ($verb in @('managers','history','manager-search-many','manager-check-update')) { Assert ($cap.readOnly -ccontains $verb) "Missing read-only command: $verb" }
+    foreach ($verb in @('licenses','managers','history','manager-search-many','manager-check-update')) { Assert ($cap.readOnly -ccontains $verb) "Missing read-only command: $verb" }
     foreach ($verb in @('release-history','release-review','queue-review','queue-pause','queue-resume','queue-cancel','queue-skip','migration-review')) { Assert ($cap.interactive -ccontains $verb) "Missing interactive command: $verb" }
     foreach ($verb in @('queue-pause','queue-resume','queue-cancel','queue-skip')) { Assert ($cap.requiresConfirmation -ccontains $verb) "Missing confirmation policy: $verb" }
     $managerList = Read-Cli @('managers','--json')
