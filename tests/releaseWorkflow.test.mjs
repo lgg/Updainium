@@ -82,7 +82,7 @@ test("package, publisher and integration use the same permanent Windows filename
 
 
 test("both candidate pipelines defer executable smoke tests to the single mandatory CLI integration",()=>{
- const audit=read(".github/workflows/audit-candidate.yml");
+ const audit=read(".github/workflows/audit-candidate.yml").replaceAll("\r\n","\n");
  for(const body of [workflow,audit]){
   const packageJob=body.split("\n  package:\n")[1].split("\n  integration:\n")[0];
   const integrationJob=body.split("\n  integration:\n")[1];
@@ -101,7 +101,7 @@ test("both candidate pipelines defer executable smoke tests to the single mandat
 });
 
 test("verification-only release-branch requests remain disjoint from publishing authorization",()=>{
- const audit=read(".github/workflows/audit-candidate.yml");
+ const audit=read(".github/workflows/audit-candidate.yml").replaceAll("\r\n","\n");
  assert.match(audit,/branches: \[audit\/fix-29, 'release\/v\*'\]/);
  assert.match(audit,/paths: \[\.github\/audit-ci-request\.json\]/);
  assert.match(audit,/\[verify audit candidate\]/);
