@@ -198,7 +198,11 @@ try {
         Run-Operation install $v2 'v2' $directory $true '' 'App.exe' 'access metadata differs'
         Assert ((Get-Acl -LiteralPath $exePath).Sddl -ceq $customAcl) 'Rejected update changed package ACL'
         Assert ((Get-Content -LiteralPath $exePath -Raw) -eq 'version 1') 'Rejected ACL update changed package bytes'
-    } finally { Set-Acl -LiteralPath $exePath -AclObject $packageAcl }
+    } finally {
+        $output=& $icacls $exePath /reset /Q
+        Assert ($LASTEXITCODE -eq 0) "Fixture ACL reset failed: $output"
+        Assert ((Get-Acl -LiteralPath $exePath).Sddl -ceq $packageAcl.Sddl) 'Fixture did not restore original package ACL exactly'
+    }
     $state = Run-Operation install $v2 'v2'
     Assert ($state.version -eq 'v2' -and $state.rollback) 'Update or backup failed'
     Assert (!(Test-Path (Join-Path $directory 'obsolete.txt'))) 'Obsolete package file was not removed'
@@ -236,7 +240,11 @@ try {
         Run-Operation status '' '' $aclDir $true '' 'App.exe' 'Promoted tree differs'
         Assert (Test-Path -LiteralPath (Join-Path $aclTxn 'current\App.exe')) 'ACL mismatch consumed original package'
         Assert (Test-Path -LiteralPath (Join-Path $aclTxn 'ready')) 'ACL mismatch consumed ready evidence'
-    } finally { Set-Acl -LiteralPath $promotedExe -AclObject $promotedAcl }
+    } finally {
+        $output=& $icacls $promotedExe /reset /Q
+        Assert ($LASTEXITCODE -eq 0) "Fixture ACL reset failed: $output"
+        Assert ((Get-Acl -LiteralPath $promotedExe).Sddl -ceq $promotedAcl.Sddl) 'Fixture did not restore original promoted ACL exactly'
+    }
     Assert ((Run-Operation status '' '' $aclDir).version -eq 'v2') 'Restored ACL could not recover promotion'
     # Oversized/unrecognized metadata must never trigger recovery or mutate live data.
     [IO.Directory]::CreateDirectory($txn) | Out-Null
