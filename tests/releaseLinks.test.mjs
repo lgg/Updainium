@@ -80,3 +80,14 @@ test("repository and stored release URLs reject silently repaired raw syntax",()
  const tag="v1?review#1";
  assert.equal(resolveReleasePageUrl(githubProvider,ref,{tag_name:tag,assets:[]}),repo+"/releases/tag/v1%3Freview%231");
 });
+
+test("encoded exact release tags retain their independent display URL budget",()=>{
+ const repo="https://forge.example/group/"+"a".repeat(3000);
+ const ref=gitlabProvider.reference(new URL(repo));
+ const tag="é".repeat(512);
+ const expected=repo+"/-/releases/"+encodeURIComponent(tag);
+ assert.ok(expected.length>4096);
+ assert.equal(resolveReleasePageUrl(gitlabProvider,ref,{tag_name:tag,assets:[]}),expected);
+ assert.equal(storedReleasePageUrl(gitlabProvider,ref,tag,expected),expected);
+ assert.equal(repositoryChildUrl(repo,repo+"/"+"a".repeat(16*1024)),undefined);
+});

@@ -1,7 +1,7 @@
 /** Reject raw URL syntax that the WHATWG parser silently repairs.
  * In particular, URL.search/hash are empty even for a trailing ? or #. */
-export function httpsRepositoryUrl(value:unknown):URL|undefined{
- if(typeof value!=="string"||value.trim()!==value||/[\x00-\x20\x7f-\x9f\uFEFF\\?#]/.test(value)||new TextEncoder().encode(value).length>4096)return;
+export function httpsRepositoryUrl(value:unknown,maxBytes=4096):URL|undefined{
+ if(typeof value!=="string"||value.trim()!==value||/[\x00-\x20\x7f-\x9f\uFEFF\\?#]/.test(value)||new TextEncoder().encode(value).length>maxBytes)return;
  const authority=/^https:\/\/([^/]+)/i.exec(value)?.[1];
  if(!authority||authority.includes("@"))return;
  try{
