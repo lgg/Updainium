@@ -16,8 +16,8 @@ test("complete locked identities and registry integrity are required",()=>{
  assert.throws(()=>npmInventory(pkg));
 });
 test("license expressions distinguish alternatives, cumulative terms and unknowns",()=>{
- for(const value of ["MIT","MIT OR Proprietary","(MIT OR Apache-2.0)","Apache-2.0 WITH LLVM-exception","MIT/Apache-2.0","MPL-2.0 AND MIT"])assert.equal(licenseEligible(value),true,value);
- for(const value of [null,"UNKNOWN","MIT AND Proprietary","MIT WITH bogus","MIT OR","(MIT","MIT @ Apache-2.0"])assert.equal(licenseEligible(value),false,String(value));
+ for(const value of ["MIT","MIT OR Proprietary","(MIT OR Apache-2.0)","Apache-2.0 WITH LLVM-exception","MIT/Apache-2.0","MPL-2.0 AND MIT","bzip2-1.0.6","bzip2-1.0.6 AND MIT"])assert.equal(licenseEligible(value),true,value);
+ for(const value of [null,"UNKNOWN","MIT AND Proprietary","MIT WITH bogus","MIT OR","(MIT","MIT @ Apache-2.0","bzip2-1.0.6 AND Proprietary","bzip2-unknown"])assert.equal(licenseEligible(value),false,String(value));
 });
 test("OSV results are complete and only exact unexpired maintenance notices are accepted",async()=>{
  const rows=cargoInventory(lock);const chrono=rows[1],now=Date.parse("2026-12-13");
