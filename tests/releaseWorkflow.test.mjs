@@ -31,14 +31,14 @@ test("isolated authorization and independently retryable stages remain mandatory
  assert.match(sections.native,/llvm-tools-preview/);
  assert.match(sections.native,/scripts\/native-coverage\.ps1/);
  assert.match(sections.native,/native-coverage\.lcov/);
- assert.match(sections.native,/tests\/portable-windows\.ps1 -TransportOnly/);assert.match(sections.native,/tests\/portable-windows\.ps1 -ReclaimOnly/);
+ assert.match(sections.native,/tests\/portable-windows\.ps1 -TransportOnly/);assert.doesNotMatch(sections.native,/tests\/portable-windows\.ps1 -ReclaimOnly/);
  assert.match(sections.build,/needs: \[preflight, frontend, native\]/);
  assert.match(sections.build,/-BuildOnly/);assert.match(sections.build,/stage-raw/);assert.match(sections.build,/actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/);
  assert.match(sections.package,/needs: \[preflight, build\]/);assert.match(sections.package,/needs\.build\.outputs\.artifact_name/);
  assert.match(sections.package,/check-raw/);assert.match(sections.package,/-BinaryDirectory/);assert.match(sections.package,/-ExpectedGuiSha256/);assert.match(sections.package,/-ExpectedCliSha256/);
  assert.match(sections.package,/seal-package/);assert.match(sections.package,/actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/);
- assert.match(sections.integration,/needs: \[preflight, package\]/);assert.match(sections.integration,/fail-fast: false/);assert.match(sections.integration,/suite: \[portable, cli, ghost\]/);
- assert.match(sections.integration,/tests\/portable-windows\.ps1 -ExtractorPath/);assert.match(sections.integration,/tests\/external-cli-windows\.ps1 -CliPath/);assert.match(sections.integration,/tests\/ghost-zip-integration\.ps1 -ExtractorPath/);
+ assert.match(sections.integration,/needs: \[preflight, package\]/);assert.match(sections.integration,/fail-fast: false/);assert.match(sections.integration,/suite: \[portable, cli, ghost, reclaim\]/);
+ assert.match(sections.integration,/tests\/portable-windows\.ps1 -ExtractorPath/);assert.match(sections.integration,/tests\/external-cli-windows\.ps1 -CliPath/);assert.match(sections.integration,/tests\/ghost-zip-integration\.ps1 -ExtractorPath/);assert.match(sections.integration,/tests\/portable-windows\.ps1 -ReclaimOnly/);
  assert.equal((sections.integration.match(/check-package/g)??[]).length,2);
  assert.match(sections.publish,/needs: \[preflight, package, integration\]/);
  for(const name of ["integration","publish"]){

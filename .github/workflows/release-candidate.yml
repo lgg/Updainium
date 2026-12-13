@@ -144,7 +144,6 @@ jobs:
       - name: Check provisioned Windows toolchain
         run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
       - run: ./tests/portable-windows.ps1 -TransportOnly
-      - run: ./tests/portable-windows.ps1 -ReclaimOnly
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -307,7 +306,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [portable, cli, ghost]
+        suite: [portable, cli, ghost, reclaim]
     env:
       EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
       VERIFIED_TREE: ${{ needs.package.outputs.tree }}
@@ -346,6 +345,7 @@ jobs:
               'portable' { & ./tests/portable-windows.ps1 -ExtractorPath $gui }
               'cli' { & ./tests/external-cli-windows.ps1 -CliPath $cli }
               'ghost' { & ./tests/ghost-zip-integration.ps1 -ExtractorPath $gui }
+              'reclaim' { & ./tests/portable-windows.ps1 -ReclaimOnly }
               default { throw 'Unexpected integration suite.' }
             }
             if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Integration suite failed: $env:SUITE" }

@@ -18,10 +18,10 @@ Use commit marker `[verify windows release]`. Do not dispatch legacy workflows o
 | --- | --- | --- |
 | preflight | Authorized request, ready PR, exact base, manifests, absent conflicting tag/release | Exact tree/version |
 | frontend | Exact checkout | Typecheck and frontend tests |
-| native | Exact checkout | Locked Rust tests, transport and reclamation safety probes |
+| native | Exact checkout | Locked Rust tests and transport safety probes |
 | build | Successful checks | Compiled GUI and CLI, independent SHA-256, tree; retained 14 days |
 | package | Verified binary artifact | ZIP + SHA256SUMS, independent digests; retained 14 days |
-| integration | Verified ZIP | Independent portable, CLI and Ghost tests against extracted release binaries |
+| integration | Verified ZIP | Independent portable, CLI and Ghost tests against extracted release binaries, plus the source-based Reclaim safety suite |
 | publish | All mandatory checks successful | Exact merge, stable release, verified latest readback |
 
 Frontend and native checks run in parallel. The compilation job runs once; packaging never compiles. The integration jobs download the exact ZIP and independently check both digests before and after each suite. The publisher never builds or runs tests. All checkpoints are scoped to the same workflow run and exact source tree; job outputs carry the artifact names from the producing attempt, so retries do not accidentally select another attempt.

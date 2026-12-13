@@ -53,7 +53,7 @@ export function markdownAnchors(markdown){
  return anchors;
 }
 async function checkRepositoryDoc(source,raw){
- const match=raw.match(/^https:\/\/github\.com\/lgg\/Updainium\/(blob|tree)\/(?:develop\/v1\.8\.0-core-management|v2\.0\.1)\/([^?#]+)(?:#([^?]+))?$/);
+ const match=raw.match(/^https:\/\/github\.com\/lgg\/Updainium\/(blob|tree)\/(?:master|v2\.0\.2)\/([^?#]+)(?:#([^?]+))?$/);
  if(!match)return;
  const relative=decodeURIComponent(match[2]);
  const path=await checkedSiteSource(source,relative,match[1]==="tree"?"directory":"file");
@@ -77,28 +77,26 @@ async function checkLink(out,from,raw){
   if(!ids.includes(decodeURIComponent(hash)))throw Error("Missing anchor: "+raw+" in "+from);
  }
 }
-const documentationTag="v2.0.1";
+export const documentationTag="v2.0.2";
 const publicationEdits=[
- ["Documentation · v2.0.1 candidate (not yet released)","Documentation · v2.0.1"],
- ["The v2.0.1 candidate supports reviewed shared catalogs, subscriptions, local CSS and public GitHub themes. These features require the follow-up verified release, not the published v2.0.0.","Updainium v2.0.1 supports reviewed shared catalogs, subscriptions, local CSS and public GitHub themes."],
- ["Public and private JSON catalogs. Development feature, not in v2.0.0.","Public and private JSON catalogs."],
- ["existing project screenshot; interface may differ from v2.0.0.","historical project screenshot; interface may differ from the current release."],
- ["Existing project screenshot, not a new screenshot of v2.0.0.","Historical project screenshot; interface may differ from the current release."],
- ["The public v2.0.0 build predates catalog subscriptions. The v2.0.1 candidate supports reviewed JSON collections.","Updainium v2.0.1 supports reviewed JSON collections."],
- ["current development contract and limitations","current contract and limitations"],
- ["Candidate feature: open Settings","Open Settings"],
- ["The dedicated theme manager belongs to this candidate; full localization","The dedicated theme manager is available; full localization"],
- ["The catalog contract is under development; see the","See the"],
- [" Do not advertise catalog installation on the current v2.0.0 release.",""],
- ["Development feature (#22). The public v2.0.0 release does not contain Catalogs yet. The initial implementation is not acceptance-tested.","Available in v2.0.1. Catalog previews and subscriptions never grant automatic installation."],
- ["In the development app, open Catalogs","In Updainium, open Catalogs"],
- ["current development scope","catalog feature scope"]
+ [
+  "Documentation · v2.0.2 candidate (not yet released)",
+  "Documentation · v2.0.2"
+ ],
+ [
+  "The v2.0.2 candidate includes reviewed shared catalogs, subscriptions, local CSS and public GitHub themes. The download panel shows only published stable builds.",
+  "Updainium v2.0.2 includes reviewed shared catalogs, subscriptions, local CSS and public GitHub themes. The download panel shows only published stable builds."
+ ],
+ [
+  "The v2.0.2 candidate supports reviewed JSON collections.",
+  "Updainium v2.0.2 supports reviewed JSON collections."
+ ]
 ];
 export function renderPublishedPage(html,tag){
  if(tag!==documentationTag)throw Error("Documentation must be reviewed for the requested release.");
  for(const [before,after] of publicationEdits)html=html.replaceAll(before,after);
- html=html.replaceAll("/blob/develop/v1.8.0-core-management/","/blob/"+tag+"/").replaceAll("/tree/develop/v1.8.0-core-management/","/tree/"+tag+"/");
- if(/\bcandidate\b|\bv2\.0\.0\b|not yet released|\/develop\/v1\.8\.0-core-management\//i.test(html))throw Error("Unreviewed candidate wording or development link in published page.");
+ html=html.replaceAll("/blob/master/","/blob/"+tag+"/").replaceAll("/tree/master/","/tree/"+tag+"/");
+ if(/\bcandidate\b|\bv2\.0\.[01]\b|not yet released|\/(?:blob|tree)\/(?:master|develop\/v1\.8\.0-core-management)\//i.test(html))throw Error("Unreviewed candidate wording or development link in published page.");
  return html;
 }
 export function checkPublishedRelease(version,release,head,tagCommit){

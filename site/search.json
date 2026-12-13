@@ -12,7 +12,7 @@
   {
     "title": "User guide — Add your first app",
     "path": "guide/#first-app",
-    "text": "Add your first app Open Updainium and select Add app. Paste the project repository HTTPS URL. Review provider, channel, operating system, architecture and asset selection. Track only or review installation. Check updates when ready. Existing project screenshot, not a new screenshot of v2.0.0."
+    "text": "Add your first app Open Updainium and select Add app. Paste the project repository HTTPS URL. Review provider, channel, operating system, architecture and asset selection. Track only or review installation. Check updates when ready. Historical project screenshot; interface may differ from the current release."
   },
   {
     "title": "User guide — Versions and library",
@@ -42,12 +42,12 @@
   {
     "title": "User guide — Collections and subscriptions",
     "path": "guide/#catalogs",
-    "text": "Collections and subscriptions The public v2.0.0 build predates catalog subscriptions. The v2.0.1 candidate supports reviewed JSON collections. Open Catalogs, preview a public URL or a private GitHub file, select one compatible variant per app, then explicitly add or subscribe. Review additions, changes and removals; optionally enable refresh and new-entry notifications. Private offline preview is opt-in and session-only; revocation blocks stale content. Restored public subscriptions are paused. No automatic installation. See the publisher guide for the current development contract and limitations."
+    "text": "Collections and subscriptions The v2.0.2 candidate supports reviewed JSON collections. Open Catalogs, preview a public URL or a private GitHub file, select one compatible variant per app, then explicitly add or subscribe. Review additions, changes and removals; optionally enable refresh and new-entry notifications. Private offline preview is opt-in and session-only; revocation blocks stale content. Restored public subscriptions are paused. No automatic installation. See the publisher guide for the current contract and limitations."
   },
   {
     "title": "User guide — Themes and appearance",
     "path": "guide/#themes",
-    "text": "Themes and appearance Candidate feature: open Settings → Appearance · Themes or the Themes command in the command palette. Choose a CSS file with the native picker, preview the palette, then confirm Install and apply. Try bundled Catppuccin Latte or Mocha. Reset returns to default; uninstalling the active theme returns to default. For public GitHub themes, paste a repository or release URL, select a compatible package, review its changelog and digest, then explicitly install, update, reinstall or downgrade. Remote packages are limited to literal colors. Scripts and external resources are rejected. Installed themes work offline. Backup restores safe styling and descriptors, not download authorization. Theme format and safety ."
+    "text": "Themes and appearance Open Settings → Appearance · Themes or the Themes command in the command palette. Choose a CSS file with the native picker, preview the palette, then confirm Install and apply. Try bundled Catppuccin Latte or Mocha. Reset returns to default; uninstalling the active theme returns to default. For public GitHub themes, paste a repository or release URL, select a compatible package, review its changelog and digest, then explicitly install, update, reinstall or downgrade. Remote packages are limited to literal colors. Scripts and external resources are rejected. Installed themes work offline. Backup restores safe styling and descriptors, not download authorization. Theme format and safety ."
   },
   {
     "title": "User guide — CLI and deep links",
@@ -57,7 +57,7 @@
   {
     "title": "User guide — Settings and troubleshooting",
     "path": "guide/#settings",
-    "text": "Settings and troubleshooting Use existing theme, language, keybinding and settings controls. The dedicated theme manager belongs to this candidate; full localization is tracked separately in #19. If a package is unavailable, inspect the source and compatible release assets; do not bypass verification. Report failures with version, OS and reproduction steps. Theme authoring · Acceptance checklist"
+    "text": "Settings and troubleshooting Use existing theme, language, keybinding and settings controls. The dedicated theme manager is available; full localization is tracked separately in #19. If a package is unavailable, inspect the source and compatible release assets; do not bypass verification. Report failures with version, OS and reproduction steps. Theme authoring · Acceptance checklist"
   },
   {
     "title": "Developer documentation — Architecture",
@@ -92,17 +92,17 @@
   {
     "title": "Developer documentation — Catalog publishing",
     "path": "developers/#publish-catalog",
-    "text": "Catalog publishing The catalog contract is under development; see the public/private catalog guide and downloadable example. Do not advertise catalog installation on the current v2.0.0 release."
+    "text": "Catalog publishing See the public/private catalog guide and downloadable example."
   },
   {
     "title": "Catalog publisher guide — Versioned JSON contract",
     "path": "catalogs/#contract",
-    "text": "Versioned JSON contract Development feature (#22). The public v2.0.0 release does not contain Catalogs yet. The initial implementation is not acceptance-tested. A manifest uses format updainium-catalog , version 1, stable catalog ID, name, author, app records, variants and named collections. Collections refer to app IDs and optional nested group IDs. Maximum 512 KiB, 500 apps, 1000 variants, depth 8. Unknown fields and cyclic references are rejected. Download the example manifest · JSON schema"
+    "text": "Versioned JSON contract Available in v2.0.2. Catalog previews and subscriptions never grant automatic installation. A manifest uses format updainium-catalog , version 1, stable catalog ID, name, author, app records, variants and named collections. Collections refer to app IDs and optional nested group IDs. Maximum 512 KiB, 500 apps, 1000 variants, depth 8. Unknown fields and cyclic references are rejected. Download the example manifest · JSON schema"
   },
   {
     "title": "Catalog publisher guide — Public hosting",
     "path": "catalogs/#public",
-    "text": "Public hosting Place the JSON file at a public HTTPS URL with no credentials, query or fragment (GitHub Pages, raw GitHub or another static host). In the development app, open Catalogs, paste the exact URL and choose Preview. Add selected entries or Subscribe explicitly. Redirects require explicit URL review. updainium://action/catalog?url=https%3A%2F%2Fexample.com%2Fcatalog.json updainium://action/subscribe-catalog?url=https%3A%2F%2Fexample.com%2Fcatalog.json Portable clients without a registered scheme can copy the URL into Catalogs. No URI grants installation or subscription consent."
+    "text": "Public hosting Place the JSON file at a public HTTPS URL with no credentials, query or fragment (GitHub Pages, raw GitHub or another static host). In Updainium, open Catalogs, paste the exact URL and choose Preview. Add selected entries or Subscribe explicitly. Redirects require explicit URL review. updainium://action/catalog?url=https%3A%2F%2Fexample.com%2Fcatalog.json updainium://action/subscribe-catalog?url=https%3A%2F%2Fexample.com%2Fcatalog.json Portable clients without a registered scheme can copy the URL into Catalogs. No URI grants installation or subscription consent."
   },
   {
     "title": "Catalog publisher guide — Private GitHub repository",
@@ -122,6 +122,6 @@
   {
     "title": "Catalog publisher guide — Troubleshooting",
     "path": "catalogs/#troubleshoot",
-    "text": "Troubleshooting For access denied or unavailable, verify the ref/path and token permission. Rate limiting and invalid manifests do not trigger installs. Use a final direct HTTPS URL; local/private network endpoints are rejected. Review the current development scope in issue #22 ."
+    "text": "Troubleshooting For access denied or unavailable, verify the ref/path and token permission. Rate limiting and invalid manifests do not trigger installs. Use a final direct HTTPS URL; local/private network endpoints are rejected. Review the catalog feature scope in issue #22 ."
   }
 ]
