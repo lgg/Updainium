@@ -1,6 +1,17 @@
 import {validVersionIdentity} from "./versionIdentity.ts";
 import {executionBinding} from "./sourceAuthorization.ts";
 import {validSourceId} from "./sourceId.ts";
+import {nativeRevisionValid} from "./packageIdentity.ts";
+
+/** A native manager can publish new content without changing the displayed version. */
+export function notificationOfferIdentity(source:TrackedSource):string|undefined{
+  const tag=source.releaseTag===undefined?source.version:source.releaseTag;
+  if(!validVersionIdentity(tag))return undefined;
+  if(source.nativeTargetRevision===undefined)return tag;
+  if(!nativeRevisionValid(source.packageIdentity?.manager??"",source.nativeTargetRevision))return undefined;
+  const identity=JSON.stringify([tag,source.nativeTargetRevision]);
+  return validVersionIdentity(identity)?identity:undefined;
+}
 import type {TrackedSource,ExternalStatus} from "./catalog.ts";
 
 /** Merge observations into the latest catalog transaction. A removed or rebound
@@ -33,7 +44,7 @@ export function mergeScheduleRecords(
     if(key==="attempts"&&typeof value==="number"&&(!Number.isSafeInteger(now)||now<0||now>8640000000000000||value>now))continue;
     // Permission prompts and settings writes can outlive an offer. Never record
     // notification delivery for a changed release, policy or failed observation.
-    if(key==="notified"&&(!sameNotificationOffer(source,row)||value!==(row.releaseTag===undefined?row.version:row.releaseTag)))continue;
+    if(key==="notified"&&(!sameNotificationOffer(source,row)||value!==notificationOfferIdentity(row)))continue;
     const old=next.get(source.id);
     if(key==="attempts"&&typeof old==="number"&&typeof value==="number"&&old<=now&&old>value)continue;
     next.set(source.id,value);
@@ -74,6 +85,7 @@ export function sameNotificationOffer(source:TrackedSource,row:TrackedSource|und
     source.releaseCheckSucceeded===true&&row.releaseCheckSucceeded===true&&
     (row.releaseTag||row.version)===(source.releaseTag||source.version)&&row.version===source.version&&
     row.normalizedVersion===source.normalizedVersion&&row.releasePrerelease===source.releasePrerelease&&
+    row.nativeTargetRevision===source.nativeTargetRevision&&row.nativeInstalledRevision===source.nativeInstalledRevision&&
     row.assetUrl===source.assetUrl&&row.assetName===source.assetName&&row.sha256===source.sha256&&
     row.pinnedVersion===source.pinnedVersion&&row.skippedVersion===source.skippedVersion&&
     JSON.stringify(row.skippedVersions??[])===JSON.stringify(source.skippedVersions??[])&&

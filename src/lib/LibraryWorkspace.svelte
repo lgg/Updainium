@@ -98,7 +98,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import {reconcileInventory} from "#lib/inventoryReconciliation";
   import { filterLocalLibrary } from "#lib/localLibraryView";
   import LocalLibraryObservations from "#lib/LocalLibraryObservations.svelte";
-  import { appUpdatePreference, patchAppUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, mergeScheduleRecords, freshScheduledObservation, freshScheduledComparison, sameNotificationOffer, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
+  import { appUpdatePreference, patchAppUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, mergeScheduleRecords, freshScheduledObservation, freshScheduledComparison, sameNotificationOffer,notificationOfferIdentity, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
 import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } from "#lib/updateAll";
   import { normalizeUpdateCheckInterval } from "#lib/updateSchedule";
@@ -2612,21 +2612,30 @@ const downloadStatusLabel = $derived(
   async function refreshAll(): Promise<void> {
     if(batchBusy || scheduledCheckRunning || anyOperationInFlight())return;
     scheduledCheckRunning=true;
-    try{await checkInBatches(sources.filter(source=>!source.packageIdentity||managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)),refreshSource);}finally{scheduledCheckRunning=false;}
+    const targets=snapshotCatalog(sources.filter(source=>!source.packageIdentity||managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)));
+    const attempted=new Map<string,number>();
+    try{await checkInBatches(targets,async source=>{attempted.set(source.id,Date.now());await refreshSource(source);});}finally{scheduledCheckRunning=false;}
     if(pageDisposed)return;
     await persistSources();
     if(pageDisposed)return;
-    const updatesAvailable = sources.some((source) => hasUpdate(source));
-    setTrayUpdateStatus(sources.filter(source=>!isIgnored(source)&&!installedCheckErrors.includes(source.id)&&hasUpdate(source)).length);
-    const incomplete = !sources.length||sources.some(source=>installedCheckErrors.includes(source.id)|| (source.packageIdentity ? !managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)||["unknown","installed","blocked"].includes(nativeVersionState(source,installedVersions[source.id])) : source.releaseCheckSucceeded!==true||isReleaseBlocked(source)));
-    showSnackbar(updatesAvailable ? t("snackbar.updatesAvailable") : incomplete ? t("external.noConfirmedUpdates") : t("snackbar.allUpToDate"));
+    const comparisonTime=Date.now();
+    const confirmed=new Set(targets.filter(source=>{
+      const current=sources.find(item=>item.id===source.id);
+      if(!current||installedCheckErrors.includes(source.id))return false;
+      const installedAt=installedObservedAt[source.id];
+      return freshScheduledComparison(source,current,attempted.get(source.id),installedAt,externalStatusFor(current,installedAt,installedVersions[source.id],comparisonTime).updateState,comparisonTime);
+    }).map(source=>source.id));
+    const status=publishTrayComparison(confirmed);
+    showSnackbar(status.count ? t("snackbar.updatesAvailable") : !status.complete ? t("external.noConfirmedUpdates") : t("snackbar.allUpToDate"));
   }
 
-  function setTrayUpdateStatus(count: number): void {
-    if(pageDisposed)return;
-    invoke("set_tray_update_status", { count }).catch((error) => {
+  function publishTrayComparison(confirmed:ReadonlySet<string>):{count:number;complete:boolean}{
+    const active=sources.filter(source=>!isIgnored(source));
+    const status={count:active.filter(source=>confirmed.has(source.id)&&hasUpdate(source)).length,complete:active.length>0&&active.every(source=>confirmed.has(source.id))};
+    if(!pageDisposed)invoke("set_tray_update_status", status).catch((error) => {
       if(!pageDisposed)showSnackbar(t("errors.couldNotUpdateTrayStatus", { error: messageOf(error) }), 6000, "error");
     });
+    return status;
   }
 
   async function notifyUpdatesAvailable(offers:readonly TrackedSource[], explicit = false, cancelled?:()=>boolean): Promise<TrackedSource[]> {
@@ -2684,14 +2693,14 @@ const downloadStatusLabel = $derived(
       )}}));
       if(pageDisposed||options.cancelled?.())return "cancelled";
       const updates=sources.filter(source=>!isIgnored(source)&&!installedCheckErrors.includes(source.id)&&source.releaseCheckSucceeded===true&&hasUpdate(source));
-      setTrayUpdateStatus(updates.length);
+      publishTrayComparison(targetIds);
       const notifyGlobal=getSetting("plugins.updateChecks.notifications")===true;
       const previous=(getSetting("plugins.updateChecks.notified") ?? {}) as Record<string,string>;
       const notified=newNotificationOffers(updates.filter(source=>targetIds.has(source.id)&&(appPreference(source.id).notify ?? notifyGlobal)),previous);
       const delivered=notified.length?await notifyUpdatesAvailable(snapshotCatalog(notified),options.notify,options.cancelled):[];
       if(delivered.length) {
         await updateSettings(current=>({...current,plugins:{...current.plugins,updateChecks:mergeScheduleRecords(
-          current.plugins.updateChecks,current.sources,"notified",delivered.map(source=>({source,value:source.releaseTag||source.version}))
+          current.plugins.updateChecks,current.sources,"notified",delivered.flatMap(source=>{const value=notificationOfferIdentity(source);return value===undefined?[]:[{source,value}];})
         )}}));
       }
       if(pageDisposed||options.cancelled?.())return "cancelled";

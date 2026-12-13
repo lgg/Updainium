@@ -64,3 +64,15 @@ test("invalid clock, comparison state and notification identity cannot persist s
   assert.deepEqual(mergeScheduleRecords({},[row],"notified",[{source:row,value:tag}],3000).notified,{});
  }
 });
+
+import {notificationOfferIdentity} from "../src/lib/scheduleRecords.ts";
+test("a native update with unchanged displayed version has a distinct revision identity",()=>{
+ const first={...offer,packageIdentity:{manager:"flatpak",name:"org.example.App"},nativeTargetRevision:"a".repeat(64)};
+ const second={...first,nativeTargetRevision:"b".repeat(64)};
+ const value=notificationOfferIdentity(first);
+ assert.ok(value);assert.notEqual(value,notificationOfferIdentity(second));
+ assert.equal(sameNotificationOffer(first,second),false);
+ assert.deepEqual(mergeScheduleRecords({},[first],"notified",[{source:first,value}]).notified,{app:value});
+ assert.deepEqual(mergeScheduleRecords({},[second],"notified",[{source:first,value}]).notified,{});
+ assert.equal(notificationOfferIdentity({...first,nativeTargetRevision:"bad"}),undefined);
+});

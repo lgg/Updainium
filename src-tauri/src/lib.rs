@@ -1158,9 +1158,13 @@ fn safe_appearance_enabled(app:tauri::AppHandle)->bool{
 }
 
 #[tauri::command]
-fn set_tray_update_status(app:tauri::AppHandle,count:usize)->Result<(),String>{
+fn set_tray_update_status(app:tauri::AppHandle,count:usize,complete:Option<bool>)->Result<(),String>{
     let Some(status)=app.try_state::<TrayStatusItem>() else{return Ok(());};
-    let text=match count{0=>"Everything is up to date".to_string(),1=>"1 update available".to_string(),n=>format!("{n} updates available")};
+    let text=match (count,complete==Some(true)){
+        (0,true)=>"Everything is up to date".to_string(),(0,false)=>"No confirmed updates (check incomplete)".to_string(),
+        (1,true)=>"1 update available".to_string(),(1,false)=>"1 update confirmed (check incomplete)".to_string(),
+        (n,true)=>format!("{n} updates available"),(n,false)=>format!("{n} updates confirmed (check incomplete)"),
+    };
     status.0.set_text(text).map_err(|e|e.to_string())
 }
 
