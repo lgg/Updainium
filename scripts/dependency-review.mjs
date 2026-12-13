@@ -42,7 +42,7 @@ export function npmInventory(lock){
 // Review categories, not a declaration of full distribution compliance.
 // SPDX OR may select a compatible license; AND requires both. Nonstandard
 // expressions and license-file-only crates require a specific disposition.
-const accepted=new Set(["MIT","MIT-0","Apache-2.0","BSD-2-Clause","BSD-3-Clause","0BSD","ISC","Zlib","BSL-1.0","Unicode-3.0","Unicode-DFS-2016","CC0-1.0","Unlicense","NCSA","MPL-2.0","OFL-1.1","CC-BY-3.0","CC-BY-4.0","GPL-3.0-only","GPL-3.0-or-later","CDLA-Permissive-2.0","OpenSSL"]);
+const accepted=new Set(["MIT","MIT-0","Apache-2.0","BSD-2-Clause","BSD-3-Clause","0BSD","ISC","Zlib","BSL-1.0","Unicode-3.0","Unicode-DFS-2016","CC0-1.0","Unlicense","NCSA","MPL-2.0","OFL-1.1","CC-BY-3.0","CC-BY-4.0","GPL-3.0-only","GPL-3.0-or-later","CDLA-Permissive-2.0","OpenSSL","bzip2-1.0.6"]);
 export function licenseEligible(expression){
  if(typeof expression!=="string"||expression.length>256)return false;
  const source=expression.replace(/\s*\/\s*/g," OR ").trim();
