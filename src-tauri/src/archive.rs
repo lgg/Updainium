@@ -147,14 +147,114 @@ fn copy_checked(
     Ok(())
 }
 
+// Cap actual central-directory records and bytes before the ZIP library can
+// reserve parser metadata from an untrusted EOCD count. Keep the admitted
+// metadata immutable across parser construction (including concurrent file changes).
+const MAX_CENTRAL_BYTES:u64=64*1024*1024;
+const MAX_ZIP64_RECORD:u64=65536;
+fn zip_u16(bytes:&[u8],offset:usize)->u16{u16::from_le_bytes(bytes[offset..offset+2].try_into().unwrap())}
+fn zip_u32(bytes:&[u8],offset:usize)->u32{u32::from_le_bytes(bytes[offset..offset+4].try_into().unwrap())}
+fn zip_u64(bytes:&[u8],offset:usize)->u64{u64::from_le_bytes(bytes[offset..offset+8].try_into().unwrap())}
+struct ZipAdmission<R,F>{reader:R,metadata:Vec<u8>,start:u64,len:u64,pos:u64,raw_pos:u64,count:usize,check:F}
+impl<R:Read+Seek,F:Fn()->io::Result<()>> Read for ZipAdmission<R,F>{
+    fn read(&mut self,out:&mut [u8])->io::Result<usize>{
+        (self.check)()?;
+        if self.pos>=self.len||out.is_empty(){return Ok(0);}
+        if self.pos>=self.start{
+            let offset=(self.pos-self.start) as usize;
+            let n=out.len().min(self.metadata.len()-offset);
+            out[..n].copy_from_slice(&self.metadata[offset..offset+n]);self.pos+=n as u64;return Ok(n);
+        }
+        let count=(self.start-self.pos).min(out.len() as u64) as usize;
+        if self.raw_pos!=self.pos{self.raw_pos=self.reader.seek(SeekFrom::Start(self.pos))?;}
+        let n=self.reader.read(&mut out[..count])?;
+        self.pos+=n as u64;self.raw_pos+=n as u64;Ok(n)
+    }
+}
+impl<R:Read+Seek,F:Fn()->io::Result<()>> Seek for ZipAdmission<R,F>{
+    fn seek(&mut self,position:SeekFrom)->io::Result<u64>{
+        (self.check)()?;
+        let pos=match position{SeekFrom::Start(v)=>i128::from(v),SeekFrom::Current(v)=>i128::from(self.pos)+i128::from(v),SeekFrom::End(v)=>i128::from(self.len)+i128::from(v)};
+        self.pos=u64::try_from(pos).map_err(|_|failure("Invalid ZIP seek."))?;Ok(self.pos)
+    }
+}
+fn admit_zip<R:Read+Seek,F:Fn()->io::Result<()>>(mut reader:R,max_entries:usize,check:F)->io::Result<ZipAdmission<R,F>>{
+    check()?;
+    let len=reader.seek(SeekFrom::End(0))?;
+    if !(22..=MAX_ZIP_ARCHIVE_BYTES).contains(&len){return Err(failure("Invalid ZIP archive length."));}
+    let tail_len=len.min(65535+22) as usize;
+    let tail_start=len-tail_len as u64;
+    let mut tail=vec![0;tail_len];reader.seek(SeekFrom::Start(tail_start))?;reader.read_exact(&mut tail)?;
+    let mut candidates=(0..=tail_len-22).rev().filter(|&i|tail[i..i+4]==[0x50,0x4b,0x05,0x06]&&i+22+zip_u16(&tail,i+20) as usize==tail_len);
+    let at=candidates.next().ok_or_else(||failure("ZIP end record is missing or malformed."))?;
+    if candidates.next().is_some(){return Err(failure("Ambiguous ZIP end record."));}
+    let eocd=tail_start+at as u64;
+    let end=&tail[at..];
+    if zip_u16(end,4)!=0||zip_u16(end,6)!=0||zip_u16(end,8)!=zip_u16(end,10){return Err(failure("Split or inconsistent ZIP archive."));}
+    let count32=zip_u16(end,10) as u64;let size32=zip_u32(end,12) as u64;let offset32=zip_u32(end,16) as u64;
+    let mut locator=[0u8;20];
+    let has_zip64=if eocd>=20{reader.seek(SeekFrom::Start(eocd-20))?;reader.read_exact(&mut locator)?;zip_u32(&locator,0)==0x07064b50}else{false};
+    let (count,size,start,central_end)=if has_zip64{
+        if zip_u32(&locator,4)!=0||zip_u32(&locator,16)!=1{return Err(failure("Split ZIP64 archive."));}
+        let record_offset=zip_u64(&locator,8);
+        if record_offset.checked_add(56).is_none_or(|v|v>eocd-20){return Err(failure("Invalid ZIP64 end offset."));}
+        let mut record=[0u8;56];reader.seek(SeekFrom::Start(record_offset))?;reader.read_exact(&mut record)?;
+        let record_size=zip_u64(&record,4);
+        if zip_u32(&record,0)!=0x06064b50||!(44..=MAX_ZIP64_RECORD).contains(&record_size)||
+            record_offset.checked_add(12).and_then(|v|v.checked_add(record_size))!=Some(eocd-20)||
+            zip_u32(&record,16)!=0||zip_u32(&record,20)!=0||zip_u64(&record,24)!=zip_u64(&record,32){return Err(failure("Invalid or inconsistent ZIP64 end record."));}
+        let count=zip_u64(&record,32);let size=zip_u64(&record,40);let start=zip_u64(&record,48);
+        if count32!=u16::MAX as u64&&count32!=count||size32!=u32::MAX as u64&&size32!=size||offset32!=u32::MAX as u64&&offset32!=start{return Err(failure("ZIP and ZIP64 directory metadata disagree."));}
+        (count,size,start,record_offset)
+    }else{
+        if count32==u16::MAX as u64||size32==u32::MAX as u64||offset32==u32::MAX as u64{return Err(failure("Missing required ZIP64 end record."));}
+        (count32,size32,offset32,eocd)
+    };
+    if count==0||count>max_entries as u64||count>MAX_ENTRIES as u64||size>MAX_CENTRAL_BYTES||
+        count.checked_mul(46).is_none_or(|n|n>size)||start.checked_add(size)!=Some(central_end){
+        return Err(failure("ZIP central-directory count, range or metadata budget exceeded."));
+    }
+    let metadata_len=len.checked_sub(start).filter(|v|*v<=MAX_CENTRAL_BYTES+MAX_ZIP64_RECORD+65535+100).ok_or_else(||failure("ZIP metadata budget exceeded."))? as usize;
+    let mut metadata=vec![0;metadata_len];reader.seek(SeekFrom::Start(start))?;
+    for chunk in metadata.chunks_mut(65536){check()?;reader.read_exact(chunk)?;}
+    let snapshot_end=(eocd-start) as usize;
+    if metadata.get(snapshot_end..)!=Some(end){return Err(failure("ZIP end record changed during admission."));}
+    if has_zip64{
+        let locator_offset=(eocd-20-start) as usize;
+        if metadata.get(locator_offset..locator_offset+20)!=Some(&locator[..]){return Err(failure("ZIP64 locator changed during admission."));}
+        let record_offset=(central_end-start) as usize;
+        let record=&metadata[record_offset..record_offset+56];
+        if zip_u32(record,0)!=0x06064b50||zip_u64(record,32)!=count||zip_u64(record,24)!=count||
+            zip_u64(record,40)!=size||zip_u64(record,48)!=start||zip_u32(record,16)!=0||zip_u32(record,20)!=0||
+            central_end.checked_add(12).and_then(|v|v.checked_add(zip_u64(record,4)))!=Some(eocd-20){return Err(failure("ZIP64 end record changed during admission."));}
+    }
+    // Count actual central headers, not only the untrusted declaration.
+    let central=&metadata[..size as usize];let mut cursor=0usize;let mut actual=0usize;
+    while cursor<central.len(){
+        check()?;
+        if actual>=max_entries||actual>=MAX_ENTRIES||central.len()-cursor<46{return Err(failure("ZIP central-directory entry budget exceeded."));}
+        let header=&central[cursor..cursor+46];
+        if zip_u32(header,0)!=0x02014b50{return Err(failure("Unexpected ZIP central-directory record."));}
+        let name=zip_u16(header,28) as usize;let extra=zip_u16(header,30) as usize;let comment=zip_u16(header,32) as usize;
+        if name==0||name>4096||!matches!(zip_u16(header,34),0|u16::MAX){return Err(failure("Invalid ZIP central-directory entry."));}
+        cursor=cursor.checked_add(46+name+extra+comment).filter(|v|*v<=central.len()).ok_or_else(||failure("Truncated ZIP central-directory entry."))?;
+        actual+=1;
+        if actual>count as usize{return Err(failure("ZIP central-directory count disagrees with actual records."));}
+    }
+    if actual!=count as usize{return Err(failure("ZIP central-directory count disagrees with actual records."));}
+    check()?;
+    Ok(ZipAdmission{reader,metadata,start,len,pos:0,raw_pos:len,count:actual,check})
+}
+
 #[cfg(test)]
 fn extract_into<R:Read+Seek>(reader:R,stage:&Path,max_entries:usize,limit:u64)->io::Result<()>{extract_into_control(reader,stage,max_entries,limit,&||Ok(()),false)}
 fn extract_into_control<R: Read + Seek>(reader: R, stage: &Path, max_entries: usize, limit: u64, check:&impl Fn()->io::Result<()>, unix_exec:bool) -> io::Result<()> {
     check()?;
     check_stage(stage)?;
-    let mut zip = ZipArchive::new(reader).map_err(|e| failure(format!("Invalid ZIP archive: {e}")))?;
-    if zip.len() == 0 { return Err(failure("Empty ZIP archive.")); }
-    if zip.len() > max_entries { return Err(failure("ZIP has too many entries.")); }
+    let admitted=admit_zip(reader,max_entries,check)?;
+    let count=admitted.count;
+    let mut zip = ZipArchive::new(admitted).map_err(|e| failure(format!("Invalid ZIP archive: {e}")))?;
+    if zip.len()!=count { return Err(failure("ZIP parser count differs from admitted directory.")); }
     if zip.has_duplicate_names() { return Err(failure("Duplicate ZIP path.")); }
     zip.validate_header_consistency().map_err(|e| failure(format!("Invalid ZIP headers: {e}")))?;
     let mut paths = Paths::default();
@@ -411,6 +511,34 @@ mod tests {
         body
     }
 
+    #[test]
+    fn preadmission_checks_actual_counts_ranges_zip64_and_cancellation(){
+        let data=vec![7u8];let crc=crc32fast::hash(&data);
+        let ordinary=fixture(&[("App.exe",0,0,0,data.clone(),1,crc),("Helper.exe",0,0,0,data.clone(),1,crc)]);
+        let end=ordinary.len()-22;
+        assert_eq!(admit_zip(Cursor::new(ordinary.clone()),2,||Ok(())).unwrap().count,2);
+        assert!(admit_zip(Cursor::new(ordinary.clone()),1,||Ok(())).is_err());
+        for declared in [1u16,3,65534]{
+            let mut bad=ordinary.clone();bad[end+8..end+10].copy_from_slice(&declared.to_le_bytes());bad[end+10..end+12].copy_from_slice(&declared.to_le_bytes());
+            assert!(admit_zip(Cursor::new(bad),100000,||Ok(())).is_err());
+        }
+        let mut bad=ordinary.clone();bad[end+12..end+16].copy_from_slice(&((MAX_CENTRAL_BYTES+1) as u32).to_le_bytes());
+        assert!(admit_zip(Cursor::new(bad),100000,||Ok(())).is_err());
+        let offset=zip_u32(&ordinary[end..],16) as u64;let size=zip_u32(&ordinary[end..],12) as u64;
+        let mut zip64=ordinary[..end].to_vec();let record_offset=zip64.len() as u64;
+        u32le(&mut zip64,0x06064b50);zip64.extend(44u64.to_le_bytes());u16le(&mut zip64,45);u16le(&mut zip64,45);
+        u32le(&mut zip64,0);u32le(&mut zip64,0);zip64.extend(2u64.to_le_bytes());zip64.extend(2u64.to_le_bytes());zip64.extend(size.to_le_bytes());zip64.extend(offset.to_le_bytes());
+        u32le(&mut zip64,0x07064b50);u32le(&mut zip64,0);zip64.extend(record_offset.to_le_bytes());u32le(&mut zip64,1);
+        u32le(&mut zip64,0x06054b50);for field in [0,0,u16::MAX,u16::MAX]{u16le(&mut zip64,field);}
+        u32le(&mut zip64,u32::MAX);u32le(&mut zip64,u32::MAX);u16le(&mut zip64,0);
+        assert_eq!(admit_zip(Cursor::new(zip64.clone()),2,||Ok(())).unwrap().count,2);
+        let stage=Stage::new();extract_into(Cursor::new(zip64.clone()),&stage.0,2,100).unwrap();
+        assert_eq!(fs::read(stage.0.join("App.exe")).unwrap(),data);
+        zip64[record_offset as usize+32..record_offset as usize+40].copy_from_slice(&3u64.to_le_bytes());
+        assert!(admit_zip(Cursor::new(zip64),100,||Ok(())).is_err());
+        let checks=std::cell::Cell::new(0);
+        assert!(admit_zip(Cursor::new(ordinary),2,||{checks.set(checks.get()+1);if checks.get()>=3{Err(failure("Cancelled"))}else{Ok(())}}).is_err());
+    }
     #[test]
     fn directory_only_zip_is_not_a_package() {
         let stage=Stage::new();
