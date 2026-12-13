@@ -5,12 +5,12 @@ import {packageIdentity,packageUrl,packageIdentityKey,identityFromRow,installedP
 import {nativeDisplayVersion} from "./nativeVersionEvidence.ts";
 
 export function migrationSourceSignature(source:TrackedSource):string{
-  return JSON.stringify([source.id,source.repo,executionBinding(source),source.pinnedVersion,source.skippedVersion,source.skippedVersions,source.installationOrigin,source.privateCatalogOrigin,source.addedAt]);
+  return JSON.stringify([source.id,source.repo,executionBinding(source),source.pinnedVersion,source.skippedVersion,source.skippedVersions,source.installationOrigin,source.privateCatalogOrigin,source.installedVersionSource,source.addedAt]);
 }
 export function migrationTargetVersion(source:TrackedSource,target:PackageIdentity,inventory:NativeQueryResult):string{
   const id=packageIdentity(target);
   const binding=source.appIdentifier;
-  if(!lifecycleAllowed(source)||!id||!binding||source.privateProvider!==undefined||source.portableDirectory||source.packageIdentity||inventory.manager!==id.manager||inventory.truncated)throw new Error("Complete, unambiguous local installation evidence is required for a source switch.");
+  if(!lifecycleAllowed(source)||!id||!binding||source.installedVersionSource==="manual"||source.privateProvider!==undefined||source.portableDirectory||source.packageIdentity||inventory.manager!==id.manager||inventory.truncated)throw new Error("Complete, unambiguous local installation evidence is required for a source switch.");
   const version=installedPackageVersion(inventory,id);
   if(!nativeDisplayVersion(version))throw new Error("The exact installed native package version is unknown.");
   let matchesBinding:(raw:string)=>boolean;

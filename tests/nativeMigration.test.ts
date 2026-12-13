@@ -67,3 +67,11 @@ test("native tracking switch preserves private catalog provenance and binds it t
  assert.equal(previewNativeMigration(source,target,"1","1",[],inventory).replacement.privateCatalogOrigin,undefined);
  assert.notEqual(migrationSourceSignature(privateOrigin),migrationSourceSignature(source));
 });
+
+test("manual installed-version override cannot be silently replaced by native tracking",()=>{
+ const manual={...source,installedVersionSource:"manual" as const,lastKnownInstalledVersion:"1"};
+ assert.throws(()=>migrationTargetVersion(manual,target,inventory));
+ assert.throws(()=>previewNativeMigration(manual,target,"1","1",[],inventory));
+ assert.notEqual(migrationSourceSignature(manual),migrationSourceSignature(source));
+ assert.equal(previewNativeMigration({...source,installedVersionSource:"detected"},target,"1","1",[],inventory).installed,"1");
+});
