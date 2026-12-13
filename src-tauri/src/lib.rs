@@ -44,6 +44,8 @@ mod process;
 mod portable;
 mod installer_location;
 mod ordinary_process;
+mod distribution_notices;
+pub use distribution_notices::notices as license_notices;
 mod installation_link;
 mod installed_inventory;
 mod tracked_authority;
@@ -472,6 +474,7 @@ pub fn run() {
             package_managers::finish_verified_package_action,
             ordinary_process::pending_ordinary_action,
             ordinary_process::acknowledge_ordinary_action,
+            distribution_notices::export_distribution_notices,
             package_managers::extension::package_adapter_preview,
             package_managers::extension::package_adapter_register,
             package_managers::extension::package_adapter_list,

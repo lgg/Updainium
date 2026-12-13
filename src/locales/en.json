@@ -450,6 +450,10 @@
     "verified": "Verified"
   },
   "settingsPage": {
+    "licenseNotices": "Licenses and source",
+    "licenseNoticesDescription": "Export the bundled license texts and source provenance without a network connection. Choose a new file.",
+    "licenseNoticesExport": "Export license notices",
+    "licenseNoticesSaved": "License notices exported",
     "title": "Settings",
     "subtitle": "App behavior, backups, and migration",
     "language": "Language",

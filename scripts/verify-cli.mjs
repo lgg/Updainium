@@ -7,8 +7,9 @@ const exe=process.argv[2]?resolve(process.argv[2]):resolve("src-tauri/target/rel
 const dir=mkdtempSync(join(tmpdir(),"updainium-cli-smoke-"));
 try {
   const env={...process.env,UPDAINIUM_CONFIG_DIR:dir};
-  const run=(...args)=>execFileSync(exe,args,{env,encoding:"utf8",timeout:10000}).trim();
+  const run=(...args)=>execFileSync(exe,args,{env,encoding:"utf8",timeout:10000,maxBuffer:40*1024*1024}).trim();
   assert.equal(run("--version"),JSON.parse(readFileSync("package.json","utf8")).version);
+  const notices=run("--licenses");assert.match(notices,/GNU GENERAL PUBLIC LICENSE/);assert.match(notices,/Mozilla Public License Version 2\.0/);
   const capabilities=JSON.parse(run("capabilities","--json"));assert.equal(capabilities.apiVersion,1);
   assert.equal(capabilities.portable,true);
   assert.deepEqual(capabilities.portableFormats,process.platform==="win32"?["zip","standalone-exe"]:process.platform==="darwin"?["zip-app","dmg-app"]:["appimage","zip","tar.gz"]);

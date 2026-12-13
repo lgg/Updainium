@@ -31,7 +31,7 @@ export function testGroup(path){
 }
 export function inputIncludes(stage,p){
  if(isRequest(p))return false;
- const runtime=isRuntime(p);
+ const runtime=isRuntime(p)||p==="LEGAL.md";
  switch(stage){
  case "security": return ["package.json","package-lock.json","src-tauri/Cargo.toml","src-tauri/Cargo.lock","scripts/dependency-review.mjs"].includes(p);
  case "app": return runtime||testGroup(p)==="app"||p.startsWith("tests/")&&!isTest(p)&&!integrationTests.has(p);

@@ -1170,6 +1170,10 @@ import { locale, locales, t } from "#lib/i18n";
         </div>
       </section>
 
+<section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="distribution-notices-heading">
+  <h2 id="distribution-notices-heading">{t("settingsPage.licenseNotices")}</h2>
+  <div class="group-body"><p>{t("settingsPage.licenseNoticesDescription")}</p><button disabled={busy} onclick={async()=>{try{if(await invoke<boolean>("export_distribution_notices"))showSnackbar(t("settingsPage.licenseNoticesSaved"));}catch(error){showSnackbar(messageOf(error),6000,"error");}}}>{t("settingsPage.licenseNoticesExport")}</button></div>
+</section>
 <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="native-managers-heading">
   <h2 id="native-managers-heading">{t("nativeManagers.title")}</h2><div class="group-body"><ManagerDiscovery configure /></div>
 </section>
