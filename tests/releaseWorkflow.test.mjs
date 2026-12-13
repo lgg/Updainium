@@ -14,7 +14,7 @@ test("release manifests stay synchronized without pinning a specific release",()
  assert.ok(windowsFeatures);assert.doesNotMatch(windowsFeatures, /","/, "Tauri CLI would rewrite Cargo.toml");
 });
 test("one read-only Windows producer, independent gates and resumable artifact handoff",()=>{
- assert.deepEqual(Object.keys(jobs),["preflight","frontend","native","build","package","integration"]);
+ assert.deepEqual(Object.keys(jobs),["preflight","security","frontend","native","build","package","integration"]);
  assert.match(audit,/branches: \[audit\/fix-29, 'release\/v\*'\]/);
  assert.match(audit,/paths: \[\.github\/audit-ci-request\.json\]/);
  assert.match(audit,/\[verify audit candidate\]/);
@@ -23,7 +23,7 @@ test("one read-only Windows producer, independent gates and resumable artifact h
  assert.match(jobs.preflight,/\$paths\.Count -ne 1 -or \$paths\[0\] -cne '\.github\/audit-ci-request\.json'/);
  assert.match(jobs.preflight,/\$env:GITHUB_REF -cne \('refs\/heads\/release\/v' \+ \$version\)/);
  assert.match(jobs.preflight,/ci-evidence\.mjs plan/);
- assert.deepEqual([...audit.matchAll(/^    runs-on: (.+)$/gm)].map(m=>m[1]),Array(6).fill("windows-2022"));
+ assert.deepEqual([...audit.matchAll(/^    runs-on: (.+)$/gm)].map(m=>m[1]),Array(7).fill("windows-2022"));
  assert.match(audit,/permissions:\n  contents: read\n  actions: read/);
  assert.doesNotMatch(audit,/contents: write|pull-requests: write|publish-windows-release|^  publish:|workflow_dispatch|continue-on-error/m);
  assert.match(jobs.frontend,/--fail-on-warnings/);
@@ -31,19 +31,22 @@ test("one read-only Windows producer, independent gates and resumable artifact h
  assert.match(jobs.native,/if: \$\{\{ fromJSON\(needs\.preflight\.outputs\.plan\)\.native == null \}\}/);
  assert.equal((jobs.native.match(/cargo test --locked/g)||[]).length,1);
  assert.match(jobs.native,/instrument-coverage/);assert.match(jobs.native,/llvm-tools-preview/);assert.match(jobs.native,/native-coverage\.lcov/);
- assert.match(jobs.build,/needs: \[preflight, frontend, native\]/);
+ assert.match(jobs.build,/needs: \[preflight, security, frontend, native\]/);
  assert.match(jobs.build,/needs\.frontend\.result == 'success'/);
  assert.match(jobs.build,/needs\.native\.result == 'success'/);
+ assert.match(jobs.build,/needs\.security\.result == 'success'/);
+ assert.match(jobs.security,/dependency-review\.mjs/);
+ assert.doesNotMatch(jobs.security,/cargo test|tauri -- build/);
  assert.match(jobs.build,/\.package == null/);
  assert.match(jobs.build,/\.raw == null/);
  assert.match(jobs.build,/restore raw/);
  assert.equal((audit.match(/compile-windows-portable\.ps1 -Target/g)||[]).length,1);
  assert.doesNotMatch(jobs.package,/compile-windows-portable/);
- assert.equal((audit.match(/toolchain: '1\.100\.1'/g)||[]).length,2);
+ assert.equal((audit.match(/toolchain: '1\.100\.1'/g)||[]).length,3);
  for(const workflow of [audit,release]){assert.doesNotMatch(workflow,/node-version: 24\s*$/m);assert.match(workflow,/node-version: '24\.23\.0'/);}
  assert.match(jobs.native,/windowsSchedulerPolicy\.test\.ps1/);assert.match(jobs.native,/windowsPortableProcess\.test\.ps1/);
  assert.match(jobs.build,/stage-raw/);
- assert.match(jobs.package,/needs: \[preflight, frontend, native, build\]/);
+ assert.match(jobs.package,/needs: \[preflight, security, frontend, native, build\]/);
  assert.match(jobs.package,/needs\.build\.result == 'success'/);
  assert.match(jobs.package,/needs\.frontend\.result == 'success'/);
  assert.match(jobs.package,/needs\.native\.result == 'success'/);

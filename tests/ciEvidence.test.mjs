@@ -8,7 +8,7 @@ const change=(rows,path)=>rows.map(e=>e.path===path?{...e,sha:"b".repeat(40)}:e)
 const step=name=>({name,conclusion:"success"});
 const job=(name,...steps)=>({name,conclusion:"success",run_attempt:1,completed_at:"2026-01-01T00:01:00Z",started_at:name.startsWith("Integration (")?"2026-01-01T00:02:00Z":"2026-01-01T00:00:00Z",steps:steps.map(step)});
 const run={id:123,workflow_id:451685459,path:workflowPath,event:"push",status:"completed",actor:{login:"lgg"},triggering_actor:{login:"lgg"},head_repository:{full_name:"lgg/Updainium"},head_branch:"release/v2.0.2",head_sha:"e".repeat(40),run_attempt:1};
-const jobs=[job("Verify exact authorized audit candidate"),job("Frontend typecheck and tests","Typecheck frontend","Run JavaScript tests once with coverage"),job("Native Windows tests and safety probes","Execute native tests once with coverage"),job("Compile once and retain exact binaries","Compile Windows x64 only","Preserve compiled binaries before packaging"),job("Package and retain verified portable ZIP","Package verified binaries without compilation","Preserve ZIP before integration tests"),...suites.map(s=>job("Integration ("+s+")","Verify and test exact downloadable ZIP"))];
+const jobs=[job("Verify exact authorized audit candidate"),job("Frontend typecheck and tests","Typecheck frontend","Run JavaScript tests once with coverage"),job("Native Windows tests and safety probes","Execute native tests once with coverage"),job("Compile once and retain exact binaries","Compile Windows x64 only","Preserve compiled binaries before packaging"),job("Package and retain verified portable ZIP","Package verified binaries without compilation","Preserve ZIP before integration tests"),...suites.map(s=>job("Integration ("+s+")","Verify and test exact downloadable ZIP")),{...job("Locked dependency advisory and license evidence","Review complete locked dependency graph","Retain dependency evidence"),completed_at:new Date().toISOString()}];
 const artifacts=[{id:11,name:"updainium-windows-binaries-1",expired:false,size_in_bytes:100,digest:"sha256:"+"a".repeat(64),workflow_run:{id:123,head_sha:run.head_sha}},{id:12,name:"updainium-windows-release-1",expired:false,size_in_bytes:100,digest:"sha256:"+"b".repeat(64),workflow_run:{id:123,head_sha:run.head_sha}}];
 const history=[{run,entries,jobs,artifacts}];
 test("commit, branch and inert authorization metadata are not computation inputs",()=>{
@@ -103,4 +103,11 @@ test("package-only changes reuse compiled raw binaries but require fresh exact Z
  const compiler=change(entries,"scripts/compile-windows-portable.ps1");
  assert.notEqual(fingerprint(entries,"build"),fingerprint(compiler,"build"));
  assert.equal(makePlan(compiler,history).raw,null);
+});
+
+test("fresh exact dependency evidence is independently required for publication",()=>{
+ const stale=jobs.map(j=>j.name==="Locked dependency advisory and license evidence"?{...j,completed_at:"2020-01-01T00:00:00Z"}:j);
+ const old=makePlan(entries,[{...history[0],jobs:stale}]);assert.equal(old.security,null);assert.equal(old.raw.id,11);assert.equal(old.package.id,12);assert.ok(!publicationReady(old));
+ const missing=makePlan(entries,[{...history[0],jobs:jobs.filter(j=>j.name!=="Locked dependency advisory and license evidence")}]);assert.equal(missing.security,null);assert.ok(!publicationReady(missing));
+ assert.equal(makePlan(entries,history).security,123);
 });
