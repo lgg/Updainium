@@ -539,6 +539,9 @@ impl ApiTokenState {
         state.generation=state.generation.wrapping_add(1);
         Ok(state.generation)
     }
+    pub(crate) fn generation(&self)->Result<u64,String>{
+        self.0.lock().map(|state|state.generation).map_err(|_|"GitHub token state is unavailable.".into())
+    }
     pub(crate) fn require_generation(&self,generation:u64)->Result<(),String>{
         let state=self.0.lock().map_err(|_|"GitHub token state is unavailable.")?;
         if state.generation!=generation{return Err("GitHub token change was superseded.".into());}Ok(())

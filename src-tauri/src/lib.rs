@@ -1120,8 +1120,9 @@ async fn recover_settings(app: tauri::AppHandle, content: String,expected_revisi
 }
 
 #[tauri::command]
-async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>,restoring_backup:Option<bool>) -> Result<String, String> {
+async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>,restoring_backup:Option<bool>,catalog_review:Option<shared_catalog::CatalogCommitReview>) -> Result<String, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let catalog_guard=match catalog_review{Some(review)=>Some(shared_catalog::guard_catalog_commit(&app,review).await?),None=>None};
     tauri::async_runtime::spawn_blocking(move || {
         let _admission=admit_gui_mutation(&app)?;
         let state=app.state::<DownloadsState>();
@@ -1129,6 +1130,7 @@ async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_r
         let _transaction=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
         if restoring_backup==Some(true){package_managers::require_native_idle(&dir)?;}
         external_store::require_revision(&dir,&expected_revision)?;
+        if let Some(guard)=&catalog_guard{guard.prepare(&dir,&content)?;}
         let result=appearance::with_appearance_checked(&dir,appearance,&expected_revision,&content,||external_store::write_settings_checked(&dir,&content,&expected_revision));
         if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}
         result

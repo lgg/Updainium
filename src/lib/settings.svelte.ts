@@ -110,12 +110,13 @@ async function afterFailedWrite(previous:CatalogAccess,expected:string|undefined
   try{observed=await readSnapshot();}catch{/* Unknown disk state is not recoverable in this session. */}
   catalogAccess=accessAfterFailedWrite(previous,expected,observed);
 }
-async function writeRevision(content:string,appearance?:PortableAppearance,restoringBackup=false):Promise<string>{
+export type CatalogCommitReview={requestId:string;baseline:boolean};
+async function writeRevision(content:string,appearance?:PortableAppearance,restoringBackup=false,catalogReview?:CatalogCommitReview):Promise<string>{
   const expected=diskRevision;
   if(expected===undefined)throw Error(t("settings.restartRequired"));
   const previous=catalogAccess;
   try{
-    const revision=await invoke<string>("write_settings_atomic",{content,expectedRevision:expected,appearance,restoringBackup});
+    const revision=await invoke<string>("write_settings_atomic",{content,expectedRevision:expected,appearance,restoringBackup,catalogReview});
     if(typeof revision!=="string"||!/^[a-f0-9]{64}$/.test(revision))throw Error("Invalid native write revision.");
     return revision;
   }catch(error){await afterFailedWrite(previous,expected);throw error;}
@@ -173,7 +174,7 @@ export function saveSettings(): Promise<void> {
   return updateSettings((current) => current);
 }
 
-export async function updateSettings(updater: (current: Settings) => Settings, appearance?:PortableAppearance,restoringBackup=false): Promise<void> {
+export async function updateSettings(updater: (current: Settings) => Settings, appearance?:PortableAppearance,restoringBackup=false,catalogReview?:CatalogCommitReview): Promise<void> {
   return enqueueSettingsWrite(async () => {
     await loadSettings();
     if (!isSettingsFileValid()||diskRevision===undefined) throw new Error(t(isSettingsRestartRequired()?"settings.restartRequired":"external.invalidCatalog"));
@@ -181,7 +182,7 @@ export async function updateSettings(updater: (current: Settings) => Settings, a
     const draft=JSON.parse(JSON.stringify(previous)) as Settings;
     const proposed = parseSettings(JSON.parse(JSON.stringify(updater(draft))));
     const next = revokeChangedBindings(previous,proposed);
-    diskRevision=await writeRevision(JSON.stringify(next,null,2),appearance,restoringBackup);
+    diskRevision=await writeRevision(JSON.stringify(next,null,2),appearance,restoringBackup,catalogReview);
     settings = next;
   });
 }
