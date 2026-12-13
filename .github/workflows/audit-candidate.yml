@@ -1,0 +1,332 @@
+name: Audit candidate - self-hosted Windows verification
+on:
+  push:
+    branches: [audit/fix-29]
+    paths: [.github/audit-ci-request.json]
+permissions:
+  contents: read
+concurrency:
+  group: updainium-audit-verification
+  cancel-in-progress: false
+env:
+  RELEASE_CHANNEL: stable
+  VITE_RELEASE_CHANNEL: stable
+jobs:
+  preflight:
+    name: Verify exact authorized audit candidate
+    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
+    timeout-minutes: 10
+    if: ${{ github.repository == 'lgg/Updainium' && github.ref == 'refs/heads/audit/fix-29' && contains(github.event.head_commit.message, '[verify audit candidate]') }}
+    outputs:
+      tree: ${{ steps.identity.outputs.tree }}
+      version: ${{ steps.identity.outputs.version }}
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check existing self-hosted toolchain (no installation)
+        run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
+      - name: Validate isolated exact audit request
+        env:
+          REQUEST_PARENT: ${{ github.event.before }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $request = Get-Content -LiteralPath '.github/audit-ci-request.json' -Raw | ConvertFrom-Json
+          $parent = (git rev-parse HEAD^).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate parent is unavailable.' }
+          $paths = @(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 1 -or $paths[0] -cne '.github/audit-ci-request.json' -or
+              $request.schema -ne 1 -or $request.profile -cne 'windows-audit-only' -or
+              $request.sourceSha -cnotmatch '^[0-9a-f]{40}$' -or
+              $request.sourceSha -cne $parent -or $parent -cne $env:REQUEST_PARENT) {
+            throw 'Audit request must be an isolated commit authorizing the exact preceding candidate.'
+          }
+          Write-Output "Code candidate: $parent"
+          Write-Output "Request commit: $((git rev-parse HEAD).Trim())"
+      - name: Emit exact tree and version
+        id: identity
+        run: node.exe scripts/release-artifacts.mjs preflight-output
+
+  frontend:
+    name: Frontend typecheck and tests
+    needs: preflight
+    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    env:
+      EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check existing self-hosted toolchain (no installation)
+        run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
+      - name: Install locked frontend dependencies
+        id: dependencies
+        run: npm.cmd ci
+      - name: Typecheck frontend
+        id: typecheck
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'updainium-typecheck.txt'
+          $ErrorActionPreference = 'Continue'
+          npm.cmd run check -- --fail-on-warnings 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          if ($null -eq $code) { throw 'Frontend typecheck returned no exit code.' }
+          exit $code
+      - name: Retain typecheck failure diagnostics
+        if: ${{ !cancelled() && steps.typecheck.outcome == 'failure' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: updainium-frontend-typecheck-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/updainium-typecheck.txt
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Run JavaScript tests once with coverage
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $log = Join-Path $env:RUNNER_TEMP "updainium-js-coverage-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.txt"
+          npm.cmd run test:coverage 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          if ($null -eq $code) { throw 'Frontend tests returned no exit code.' }
+          exit $code
+      - name: Retain JavaScript coverage evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: audit-js-coverage-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/updainium-js-coverage-${{ github.run_id }}-${{ github.run_attempt }}.txt
+          if-no-files-found: warn
+      - run: node.exe scripts/release-artifacts.mjs checkout
+
+  native:
+    name: Native Windows tests and safety probes
+    needs: preflight
+    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: powershell
+    env:
+      EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check existing self-hosted toolchain (no installation)
+        run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
+      - name: Report resolved toolchain identity
+        run: |
+          rustc -Vv
+          cargo -V
+          node.exe --version
+          npm.cmd --version
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            src-tauri/target/
+          key: updainium-selfhost-win-debug-rust-coverage-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            updainium-selfhost-win-debug-rust-coverage-
+      - run: npm.cmd ci
+      - name: Execute native tests once with coverage
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $evidence = Join-Path $env:RUNNER_TEMP "updainium-native-coverage-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $evidence -ErrorAction Stop | Out-Null
+          $env:RUSTFLAGS = '-C instrument-coverage'
+          $env:LLVM_PROFILE_FILE = Join-Path $evidence '%p-%m.profraw'
+          $ErrorActionPreference = 'Continue'
+          cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --message-format=json 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $evidence 'cargo-test.jsonl')
+          $testExit = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          if ($null -eq $testExit -or $testExit -ne 0) { throw "Native test execution failed: $testExit" }
+          ./scripts/native-coverage.ps1 -Evidence $evidence
+      - name: Retain native coverage and test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: audit-native-coverage-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/updainium-native-coverage-${{ github.run_id }}-${{ github.run_attempt }}/cargo-test.jsonl
+            ${{ runner.temp }}/updainium-native-coverage-${{ github.run_id }}-${{ github.run_attempt }}/native-coverage.txt
+            ${{ runner.temp }}/updainium-native-coverage-${{ github.run_id }}-${{ github.run_attempt }}/native-coverage.lcov
+          if-no-files-found: warn
+      - run: node.exe scripts/release-artifacts.mjs checkout
+
+  build:
+    name: Compile once and retain exact binaries
+    needs: [preflight, frontend, native]
+    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
+    timeout-minutes: 75
+    outputs:
+      artifact_name: ${{ steps.stage.outputs.artifact_name }}
+      tree: ${{ steps.stage.outputs.tree }}
+      gui_sha256: ${{ steps.stage.outputs.gui_sha256 }}
+      cli_sha256: ${{ steps.stage.outputs.cli_sha256 }}
+    defaults:
+      run:
+        shell: powershell
+    env:
+      EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
+    steps:
+      - name: Set runner-local artifact paths
+        shell: powershell
+        run: |
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "RAW_DIR=${{ runner.temp }}/updainium-raw-${{ github.run_id }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check existing self-hosted toolchain (no installation)
+        run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
+      - name: Report resolved toolchain identity
+        run: |
+          rustc -Vv
+          cargo -V
+          node.exe --version
+          npm.cmd --version
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            src-tauri/target/
+          key: updainium-selfhost-win-release-rust-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            updainium-selfhost-win-release-rust-
+      - run: npm.cmd ci
+      - run: node.exe scripts/release-artifacts.mjs checkout
+      - name: Compile Windows x64 only
+        run: ./scripts/package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -BuildOnly
+      - name: Stage immutable binaries and independent digests
+        id: stage
+        run: node.exe scripts/release-artifacts.mjs stage-raw "src-tauri/target/x86_64-pc-windows-msvc/release" "$env:RAW_DIR"
+      - name: Preserve compiled binaries before packaging
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.stage.outputs.artifact_name }}
+          path: ${{ env.RAW_DIR }}
+          if-no-files-found: error
+          retention-days: 14
+
+  package:
+    name: Package and retain verified portable ZIP
+    needs: [preflight, build]
+    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
+    timeout-minutes: 15
+    outputs:
+      artifact_name: ${{ steps.seal.outputs.artifact_name }}
+      tree: ${{ steps.seal.outputs.tree }}
+      zip_sha256: ${{ steps.seal.outputs.zip_sha256 }}
+      checksums_sha256: ${{ steps.seal.outputs.checksums_sha256 }}
+    defaults:
+      run:
+        shell: powershell
+    env:
+      EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
+      BUILD_TREE: ${{ needs.build.outputs.tree }}
+      GUI_SHA256: ${{ needs.build.outputs.gui_sha256 }}
+      CLI_SHA256: ${{ needs.build.outputs.cli_sha256 }}
+    steps:
+      - name: Set runner-local artifact paths
+        shell: powershell
+        run: |
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "RAW_DIR=${{ runner.temp }}/updainium-raw-${{ github.run_id }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "PACKAGE_DIR=${{ runner.temp }}/updainium-package-${{ github.run_id }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check existing self-hosted toolchain (no installation)
+        run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: ${{ env.RAW_DIR }}
+      - name: Verify compiled binary provenance
+        run: |
+          if ($env:BUILD_TREE -cne $env:EXPECTED_TREE) { throw 'Build tree mismatch.' }
+          node.exe scripts/release-artifacts.mjs check-raw "$env:RAW_DIR"
+      - name: Package verified binaries without compilation
+        run: ./scripts/package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -VerifyCli -BinaryDirectory "$env:RAW_DIR" -OutputDirectory "$env:PACKAGE_DIR" -ExpectedGuiSha256 "$env:GUI_SHA256" -ExpectedCliSha256 "$env:CLI_SHA256"
+      - name: Seal ZIP and independent checksum
+        id: seal
+        run: node.exe scripts/release-artifacts.mjs seal-package "$env:PACKAGE_DIR"
+      - name: Preserve ZIP before integration tests
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.seal.outputs.artifact_name }}
+          path: ${{ env.PACKAGE_DIR }}
+          if-no-files-found: error
+          retention-days: 14
+
+  integration:
+    name: Integration (${{ matrix.suite }})
+    needs: [preflight, package]
+    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: powershell
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [portable, cli, ghost, reclaim]
+    env:
+      EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
+      VERIFIED_TREE: ${{ needs.package.outputs.tree }}
+      VERIFIED_ZIP_SHA256: ${{ needs.package.outputs.zip_sha256 }}
+      VERIFIED_CHECKSUMS_SHA256: ${{ needs.package.outputs.checksums_sha256 }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+      SUITE: ${{ matrix.suite }}
+    steps:
+      - name: Set runner-local artifact paths
+        shell: powershell
+        run: |
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "PACKAGE_DIR=${{ runner.temp }}/updainium-integration-${{ github.run_id }}-${{ matrix.suite }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check existing self-hosted toolchain (no installation)
+        run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.package.outputs.artifact_name }}
+          path: ${{ env.PACKAGE_DIR }}
+      - name: Verify and test exact downloadable ZIP
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node.exe scripts/release-artifacts.mjs check-package "$env:PACKAGE_DIR"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $zip = Join-Path $env:PACKAGE_DIR "Updainium_x64_portable.zip"
+          $extracted = Join-Path $env:RUNNER_TEMP ("updainium-extracted-" + $env:GITHUB_RUN_ID + "-" + $env:SUITE + "-" + $env:GITHUB_RUN_ATTEMPT)
+          if (Test-Path -LiteralPath $extracted) { throw 'Extraction path already exists.' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $extracted
+          try {
+            $gui = Join-Path $extracted 'updainium.exe'
+            $cli = Join-Path $extracted 'updainium-cli.exe'
+            switch ($env:SUITE) {
+              'portable' { & ./tests/portable-windows.ps1 -ExtractorPath $gui }
+              'cli' { & ./tests/external-cli-windows.ps1 -CliPath $cli }
+              'ghost' { & ./tests/ghost-zip-integration.ps1 -ExtractorPath $gui }
+              'reclaim' { & ./tests/portable-windows.ps1 -ReclaimOnly }
+              default { throw 'Unexpected integration suite.' }
+            }
+            if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Integration suite failed: $env:SUITE" }
+          } finally {
+            Remove-Item -LiteralPath $extracted -Recurse -Force
+          }
+          node.exe scripts/release-artifacts.mjs check-package "$env:PACKAGE_DIR"
+
