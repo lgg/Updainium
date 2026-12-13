@@ -120,7 +120,7 @@ function Same-Source([string]$left, [string]$right) {
     }
     return $left -ceq $right
 }
-function Read-Manifest([string]$root) {
+function Read-Manifest([string]$root,[string]$expectedDirectoryKey=$key) {
     $item = Check-Item $root
     if (!$item) { return $null }
     if (!$item.PSIsContainer) { Fail 'The installation path is not a folder.' }
@@ -134,7 +134,7 @@ function Read-Manifest([string]$root) {
     if (!$manifestItem -or $manifestItem.PSIsContainer -or $manifestItem.Length -gt 16MB) { Fail 'Invalid or oversized portable manifest.' }
     $m = (Read-BoundedText $file 16MB) | ConvertFrom-Json
     $sameSource = if ($m.sourceUrl) { Same-Source $m.sourceUrl $inputData.sourceUrl } else { $m.sourceId -ceq $inputData.sourceId }
-    if ($m.schema -ne 1 -or !$sameSource -or ($m.directoryKey -and $m.directoryKey -cne $key)) {
+    if ($m.schema -ne 1 -or !$sameSource -or ($m.directoryKey -and $m.directoryKey -cne $expectedDirectoryKey)) {
         Fail 'The folder belongs to a different portable application or installation path.'
     }
     if ([bool]$m.version -ne [bool]$m.executable) { Fail 'Invalid portable manifest version.' }
@@ -305,11 +305,11 @@ namespace Updainium {
 }
 '@
 }
-function Known-ProcessNames([string]$root) {
+function Known-ProcessNames([string]$root,[string]$expectedDirectoryKey=$key) {
     $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     if (!(Check-Item $root)) { return ,$names }
     if (Check-Item (Join-Path $root $marker)) {
-        $manifest = Read-Manifest $root
+        $manifest = Read-Manifest $root $expectedDirectoryKey
         foreach ($entry in @($manifest.files)) {
             $name = [IO.Path]::GetFileName([string]$entry.path)
             if ($name -match '\.exe$') { $null = $names.Add($name) }
@@ -342,14 +342,14 @@ function Classify-PortableProcess([string]$root,[string]$canonicalRoot,$names,[s
     if ($resolved.StartsWith($canonicalRoot + '\',[StringComparison]::OrdinalIgnoreCase)) { return 'running' }
     return 'unrelated'
 }
-function Running-Processes([string]$root) {
+function Running-Processes([string]$root,[string]$expectedDirectoryKey=$key) {
     Initialize-ProcessPath
     $canonicalRoot = $root
     if (Check-Item $root) {
         $canonicalRoot = [Updainium.ProcessPath]::Final($root)
         if (!$canonicalRoot) { Fail 'Cannot confirm the managed process root identity.' }
     }
-    $names = Known-ProcessNames $root
+    $names = Known-ProcessNames $root $expectedDirectoryKey
     Add-Type -AssemblyName System.Management
     $searcher = [System.Management.ManagementObjectSearcher]::new('SELECT Name, ExecutablePath, ProcessId FROM Win32_Process')
     $searcher.Options.Timeout = [TimeSpan]::FromSeconds(5)
@@ -379,8 +379,8 @@ function Running-Processes([string]$root) {
     if ($unknown -and !$known.Count) { Fail 'Cannot confirm that the managed portable application is stopped; a possible process has an inaccessible executable path.' }
     $known
 }
-function Assert-Stopped([string]$root) {
-    $running = @(Running-Processes $root)
+function Assert-Stopped([string]$root,[string]$expectedDirectoryKey=$key) {
+    $running = @(Running-Processes $root $expectedDirectoryKey)
     if ($running.Count) { Fail "Close the portable application before modifying it: $($running[0].name)" }
 }
 function Remove-OwnedTree([string]$root) {
@@ -963,8 +963,7 @@ function Reclaim-ReadPlan([string]$path) {
     }finally{$stream.Dispose()}
 }
 function Reclaim-Manifest([string]$target,[string]$destKey) {
-    $key=$destKey
-    return Read-Manifest $target
+    return Read-Manifest $target $destKey
 }
 function Reclaim-ValidatePlan($planned,[string]$root,[string]$backup,[string]$dest,[string]$destKey) {
     if($planned.Count -lt 1 -or $planned.Count -gt 32){Fail 'Invalid relocation recovery tree count.'}
@@ -1019,7 +1018,8 @@ function Reclaim-ValidatePlan($planned,[string]$root,[string]$backup,[string]$de
         }
         if(!$markerSeen -or $fileCount -ne $owned.Count){Fail 'Incomplete package ownership evidence.'}
         Move-Verify $item.target $item
-        Assert-Stopped $item.target
+        # Destination manifests are bound to the destination key, not the original path.
+        Assert-Stopped $item.target $destKey
     }
 }
 function Reclaim-Subset([string]$folder,$item,[bool]$partial) {
@@ -1119,7 +1119,7 @@ function Reclaim-Managed([string]$root,[string]$backup){
         foreach($item in $planned){
             $quarantine=Join-Path $parent ('.updainium-reclaim-'+$key+'-'+$destKey+'-'+$item.index)
             Reclaim-CheckCatalog $root $dest
-            Move-Verify $item.target $item;Assert-Stopped $item.target
+            Move-Verify $item.target $item;Assert-Stopped $item.target $destKey
             $moved=Join-Path $stage ('reclaim.moved-'+$item.index)
             $renamed=[bool](Check-Item $moved)
             if($renamed -and (Reclaim-Read $moved 128) -cne $record.revision){Fail 'Invalid recovery move receipt.'}
