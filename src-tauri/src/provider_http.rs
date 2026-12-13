@@ -399,22 +399,28 @@ impl SearchRequests{
 #[derive(Default)]
 struct MetadataRegistry{
     active:HashMap<String,AbortHandle>,
+    anonymous:usize,
     early:crate::request_registry::EarlyCancellation,
 }
 #[derive(Default)]
 pub(crate) struct MetadataRequests(StdMutex<MetadataRegistry>);
-struct MetadataLease<'a>{requests:&'a MetadataRequests,id:String}
+struct MetadataLease<'a>{requests:&'a MetadataRequests,id:Option<String>}
 impl Drop for MetadataLease<'_>{
-    fn drop(&mut self){if let Ok(mut state)=self.requests.0.lock(){state.active.remove(&self.id);}}
+    fn drop(&mut self){
+        if let Ok(mut state)=self.requests.0.lock(){
+            if let Some(id)=&self.id{state.active.remove(id);}
+            else{state.anonymous=state.anonymous.saturating_sub(1);}
+        }
+    }
 }
 impl MetadataRequests{
     fn start(&self,id:String)->Result<(MetadataLease<'_>,AbortRegistration),String>{
         let mut state=self.0.lock().map_err(|_|"Metadata request registry unavailable.")?;
         state.early.check(&id)?;
-        if state.active.len()>=8||state.active.contains_key(&id){return Err("Too many active or duplicate metadata requests.".into());}
+        if state.active.len()+state.anonymous>=8||state.active.contains_key(&id){return Err("Too many active or duplicate metadata requests.".into());}
         let (abort,registration)=AbortHandle::new_pair();
         state.active.insert(id.clone(),abort);
-        Ok((MetadataLease{requests:self,id},registration))
+        Ok((MetadataLease{requests:self,id:Some(id)},registration))
     }
     fn cancel(&self,id:&str)->Result<(),String>{
         let mut state=self.0.lock().map_err(|_|"Metadata request registry unavailable.")?;
@@ -422,10 +428,18 @@ impl MetadataRequests{
         if let Some(abort)=state.active.get(id){abort.abort();}
         Ok(())
     }
+    fn start_anonymous(&self)->Result<MetadataLease<'_>,String>{
+        let mut state=self.0.lock().map_err(|_|"Metadata request registry unavailable.")?;
+        if state.active.len()+state.anonymous>=8{return Err("Too many active metadata requests.".into());}
+        state.anonymous+=1;
+        Ok(MetadataLease{requests:self,id:None})
+    }
     pub(crate) async fn run<T>(&self,id:Option<String>,work:impl std::future::Future<Output=Result<T,String>>)->Result<T,String>{
-        let Some(id)=id else{return work.await;};
-        let (_lease,registration)=self.start(id)?;
-        Abortable::new(work,registration).await.unwrap_or_else(|_|Err("Metadata request cancelled.".into()))
+        match id{
+            Some(id)=>{let (_lease,registration)=self.start(id)?;
+                Abortable::new(work,registration).await.unwrap_or_else(|_|Err("Metadata request cancelled.".into()))},
+            None=>{let _lease=self.start_anonymous()?;work.await}
+        }
     }
 }
 #[tauri::command]
@@ -465,6 +479,21 @@ pub async fn search_github_repositories(app:tauri::AppHandle, query: String, pag
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn anonymous_and_named_metadata_share_the_same_admission_bound(){
+        let requests=MetadataRequests::default();
+        let mut anonymous=(0..7).map(|_|requests.start_anonymous().unwrap()).collect::<Vec<_>>();
+        let (named,_)=requests.start("named".into()).unwrap();
+        assert!(requests.start_anonymous().is_err());
+        assert!(requests.start("other".into()).is_err());
+        requests.cancel("named").unwrap();
+        assert!(requests.start_anonymous().is_err());
+        drop(named);
+        let last=requests.start_anonymous().unwrap();
+        assert!(requests.start("other".into()).is_err());
+        drop(last);anonymous.pop();
+        assert!(requests.start("other".into()).is_ok());
+    }
     #[test]
     fn metadata_cancellation_isolated_and_early_cancel_is_sticky(){
         let requests=MetadataRequests::default();
