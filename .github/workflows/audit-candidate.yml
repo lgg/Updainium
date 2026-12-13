@@ -1,4 +1,4 @@
-name: Audit candidate - self-hosted Windows verification
+name: Audit candidate - GitHub-hosted Windows verification
 on:
   push:
     branches: [audit/fix-29]
@@ -14,7 +14,7 @@ env:
 jobs:
   preflight:
     name: Verify exact authorized audit candidate
-    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
+    runs-on: windows-2022
     timeout-minutes: 10
     if: ${{ github.repository == 'lgg/Updainium' && github.ref == 'refs/heads/audit/fix-29' && contains(github.event.head_commit.message, '[verify audit candidate]') }}
     outputs:
@@ -28,8 +28,9 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Check existing self-hosted toolchain (no installation)
-        run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
       - name: Validate isolated exact audit request
         env:
           REQUEST_PARENT: ${{ github.event.before }}
@@ -54,7 +55,7 @@ jobs:
   frontend:
     name: Frontend typecheck and tests
     needs: preflight
-    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
+    runs-on: windows-2022
     timeout-minutes: 15
     defaults:
       run:
@@ -65,8 +66,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Check existing self-hosted toolchain (no installation)
-        run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
       - name: Install locked frontend dependencies
         id: dependencies
         run: npm.cmd ci
@@ -109,7 +112,7 @@ jobs:
   native:
     name: Native Windows tests and safety probes
     needs: preflight
-    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
+    runs-on: windows-2022
     timeout-minutes: 50
     defaults:
       run:
@@ -120,7 +123,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Check existing self-hosted toolchain (no installation)
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable action implementation
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+          components: llvm-tools-preview
+      - name: Check provisioned Windows toolchain
         run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
       - name: Report resolved toolchain identity
         run: |
@@ -135,9 +147,9 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             src-tauri/target/
-          key: updainium-selfhost-win-debug-rust-coverage-${{ hashFiles('**/Cargo.lock') }}
+          key: updainium-hosted-win-debug-rust-coverage-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            updainium-selfhost-win-debug-rust-coverage-
+            updainium-hosted-win-debug-rust-coverage-
       - run: npm.cmd ci
       - name: Execute native tests once with coverage
         shell: powershell
@@ -169,7 +181,7 @@ jobs:
   build:
     name: Compile once and retain exact binaries
     needs: [preflight, frontend, native]
-    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
+    runs-on: windows-2022
     timeout-minutes: 75
     outputs:
       artifact_name: ${{ steps.stage.outputs.artifact_name }}
@@ -189,7 +201,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Check existing self-hosted toolchain (no installation)
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable action implementation
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+      - name: Check provisioned Windows toolchain
         run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
       - name: Report resolved toolchain identity
         run: |
@@ -204,9 +224,9 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             src-tauri/target/
-          key: updainium-selfhost-win-release-rust-${{ hashFiles('**/Cargo.lock') }}
+          key: updainium-hosted-win-release-rust-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            updainium-selfhost-win-release-rust-
+            updainium-hosted-win-release-rust-
       - run: npm.cmd ci
       - run: node.exe scripts/release-artifacts.mjs checkout
       - name: Compile Windows x64 only
@@ -225,7 +245,7 @@ jobs:
   package:
     name: Package and retain verified portable ZIP
     needs: [preflight, build]
-    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
+    runs-on: windows-2022
     timeout-minutes: 15
     outputs:
       artifact_name: ${{ steps.seal.outputs.artifact_name }}
@@ -249,8 +269,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Check existing self-hosted toolchain (no installation)
-        run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ needs.build.outputs.artifact_name }}
@@ -275,7 +296,7 @@ jobs:
   integration:
     name: Integration (${{ matrix.suite }})
     needs: [preflight, package]
-    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
+    runs-on: windows-2022
     timeout-minutes: 25
     defaults:
       run:
@@ -299,8 +320,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Check existing self-hosted toolchain (no installation)
-        run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ needs.package.outputs.artifact_name }}

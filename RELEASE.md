@@ -1,6 +1,6 @@
 # Stable Windows release — resumable CI
 
-The active pipeline is `.github/workflows/release-candidate.yml`. It publishes only stable numeric `vMAJOR.MINOR.PATCH` Windows x64 portable releases. macOS/Linux remain deferred. Historical release tags/assets must never be modified.
+The active pipeline is `.github/workflows/release-candidate.yml`. Every job runs on GitHub-hosted `windows-2022`. It publishes only stable numeric `vMAJOR.MINOR.PATCH` Windows x64 Portable ZIP releases (plus SHA256SUMS). macOS/Linux remain deferred. Historical release tags/assets must never be modified.
 
 ## Authorize a candidate
 

@@ -124,8 +124,8 @@ jobs:
 
   frontend:
     name: Frontend checks
-    if: ${{ false }} # Full matrix paused pending self-hosted runners
-    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
+    if: ${{ false }} # Retired cross-platform matrix; Windows portable releases use release-candidate.yml.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -142,21 +142,22 @@ jobs:
 
   build-tauri:
     name: Build and test (${{ matrix.target }})
+    if: ${{ false }} # Retired cross-platform matrix.
     needs: frontend
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: [self-hosted, Linux, X64, updainium-runner-linux-ci]
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             artifact-name: updainium-linux
-          - os: [self-hosted, macOS, X64, updainium-runner-macos-x64-ci]
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             artifact-name: updainium-macos
-          - os: [self-hosted, macOS, ARM64, updainium-runner-macos-arm64-ci]
+          - os: macos-15
             target: aarch64-apple-darwin
             artifact-name: updainium-macos-arm64
-          - os: [self-hosted, Windows, X64, updainium-runner-win-ci]
+          - os: windows-2022
             target: x86_64-pc-windows-msvc
             artifact-name: updainium-windows
     runs-on: ${{ matrix.os }}

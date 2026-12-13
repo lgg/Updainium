@@ -8,8 +8,8 @@ permissions:
 
 jobs:
   frontend:
-    if: ${{ false }} # Paused until owner approves self-hosted execution
-    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
+    if: ${{ false }} # Retired legacy workflow; not part of the Windows portable release pipeline.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -20,8 +20,8 @@ jobs:
       - run: npm test
 
   backend:
-    if: ${{ false }} # Paused until owner approves self-hosted execution
-    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
+    if: ${{ false }} # Retired legacy workflow; not part of the Windows portable release pipeline.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri system dependencies (Linux)

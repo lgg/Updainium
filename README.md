@@ -286,7 +286,7 @@ In a portable ZIP built by this repository, open Add app and choose **Track this
 
 If the catalog cannot be read or validated, automatic writes are blocked. Restore a backup with Replace in Settings to recover; the original readable bytes are preserved in a separate recovery file. An unreadable filesystem path must be repaired first.
 
-The published v2.0.0 release is Windows x64 portable only. The v2.0.1 candidate uses a single explicitly authorized self-hosted Windows gate, exact merged-tree verification and publication without rebuilding. Linux and macOS binaries remain deferred until dedicated native runners are available. See [release procedure](RELEASE.md).
+Current releases are Windows x64 Portable ZIP only. The single explicitly authorized release pipeline uses GitHub-hosted `windows-2022`, exact merged-tree verification and publication without rebuilding. Linux and macOS binaries are deferred; no additional platform builds are enabled. See [release procedure](RELEASE.md).
 
 For repositories with platform-specific release tags, the GitHub release check searches the latest 100 releases in the selected channel and chooses the newest one that contains a compatible asset. For example, [Leaf](https://github.com/lgg/leaf/releases) uses Windows and Linux release candidates; select Pre-release and the Windows portable ZIP. Stable mode never silently switches to preview releases.
 

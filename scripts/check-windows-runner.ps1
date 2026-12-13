@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 # Chocolatey, Visual Studio Installer or a Node toolchain installer.
 foreach ($tool in @('node.exe','npm.cmd','cargo.exe','rustc.exe')) {
     if (!(Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) {
-        throw "Missing $tool on the runner PATH. Ask the owner to provision it."
+        throw "Missing $tool on the runner PATH. Check the GitHub-hosted Windows image and workflow toolchain setup."
     }
 }
 $node = & node.exe --version
@@ -21,7 +21,7 @@ if ($nodeVersion.Success) {
     $nodeSupported = ($major -eq 22 -and $minor -ge 18) -or $major -eq 24
 }
 if ($nodeExit -ne 0 -or !$nodeSupported) {
-    throw "Node.js 22.18+ (22.x) or 24.x is required for SvelteKit and native TypeScript tests; found $node. Ask the owner. No toolchain was installed."
+    throw "Node.js 22.18+ (22.x) or 24.x is required for SvelteKit and native TypeScript tests; found $node. Check the Node setup step."
 }
 Write-Output "Existing supported Node.js: $node"
 $npm = & npm.cmd --version
@@ -29,13 +29,13 @@ if ($LASTEXITCODE -ne 0) { throw 'Existing npm is unavailable.' }
 # rustup proxies can download a missing default toolchain on invocation.
 if (Get-Command rustup.exe -CommandType Application -ErrorAction SilentlyContinue) {
     $installed = @(& rustup.exe toolchain list)
-    if ($LASTEXITCODE -ne 0 -or !$installed.Count) { throw 'No existing Rust toolchain. Ask the owner.' }
+    if ($LASTEXITCODE -ne 0 -or !$installed.Count) { throw 'No existing Rust toolchain. Check the workflow toolchain setup.' }
     $active = (& rustup.exe show active-toolchain 2>&1 | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or !$active) { throw 'No usable active Rust toolchain. Ask the owner.' }
+    if ($LASTEXITCODE -ne 0 -or !$active) { throw 'No usable active Rust toolchain. Check the workflow toolchain setup.' }
     $name = ($active -split '\s+')[0]
     if (!($installed | Where-Object { ($_ -split '\s+')[0] -eq $name })) { throw "Active Rust toolchain $name is not installed." }
     $targets = @(& rustup.exe target list --installed --toolchain $name)
-    if ($LASTEXITCODE -ne 0 -or $targets -notcontains $Target) { throw "Missing existing Rust target $Target. Ask the owner." }
+    if ($LASTEXITCODE -ne 0 -or $targets -notcontains $Target) { throw "Missing existing Rust target $Target. Check the workflow toolchain setup." }
     $env:RUSTUP_TOOLCHAIN = $name
     if ($env:GITHUB_ENV) { [IO.File]::AppendAllText($env:GITHUB_ENV, "RUSTUP_TOOLCHAIN=$name`n", (New-Object System.Text.UTF8Encoding($false))) }
 }
@@ -45,6 +45,6 @@ $cargo = & cargo.exe --version
 if ($LASTEXITCODE -ne 0) { throw 'Existing Cargo is unavailable.' }
 $lib = & rustc.exe --print target-libdir --target $Target
 if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $lib -PathType Container) -or !(Get-ChildItem -LiteralPath $lib -Filter 'libstd-*.rlib' -File | Select-Object -First 1)) {
-    throw "Rust standard library for $Target is missing. Ask the owner."
+    throw "Rust standard library for $Target is missing. Check the workflow toolchain setup."
 }
 Write-Output "Existing tools: $node; npm $npm; $rust; $cargo; target $Target"

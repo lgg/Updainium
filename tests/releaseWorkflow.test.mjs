@@ -20,7 +20,8 @@ test("isolated authorization and independently retryable stages remain mandatory
  assert.match(sections.preflight,/--preflight/);
  assert.deepEqual(Object.keys(sections).filter(k=>["preflight","frontend","native","build","package","integration","publish"].includes(k)),["preflight","frontend","native","build","package","integration","publish"]);
  assert.equal((workflow.match(/runs-on: windows-2022/g)??[]).length,7);
- assert.doesNotMatch(workflow,/workflow_dispatch|self-hosted|ubuntu-latest|windows-latest|macos-latest/);
+ assert.doesNotMatch(workflow,/workflow_dispatch/);
+ assert.deepEqual([...workflow.matchAll(/^    runs-on: (.+)$/gm)].map(match=>match[1]),Array(7).fill("windows-2022"));
  assert.equal((workflow.match(/node-version: 24/g)??[]).length,7);
  assert.match(sections.frontend,/needs: preflight/);assert.match(sections.frontend,/--fail-on-warnings/);assert.match(sections.frontend,/npm\.cmd run test:coverage/);
  assert.equal((sections.frontend.match(/npm\.cmd (?:run test:coverage|test\b)/g)||[]).length,1);
@@ -68,6 +69,7 @@ test("stable release publisher explicitly clears prerelease and verifies latest"
  assert.doesNotMatch(publisher,/name:"Updainium 2\.0\.1/);
  const legacy=read(".github/workflows/ci.yml");
  assert.match(legacy,/if: \$\{\{ false \}\} # Retired duplicate Windows build/);
+ assert.equal((legacy.match(/^    if: \$\{\{ false \}\}/gm)??[]).length,3);
 });
 
 test("package, publisher and integration use the same permanent Windows filename",()=>{
