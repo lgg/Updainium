@@ -25,13 +25,7 @@ try {
     $gui = Join-Path $bin 'updainium.exe'
     $cli = Join-Path $bin 'updainium-cli.exe'
     if (!$BinaryDirectory) {
-        # Cached dependencies are useful; stale top-level binaries are not valid
-        # evidence of a successful build of this exact portable configuration.
-        foreach ($path in @($gui,$cli)) {
-            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
-        }
-        & npm.cmd run tauri -- build --no-bundle --target $Target --config src-tauri/tauri.portable.conf.json
-        if ($LASTEXITCODE -ne 0) { throw "Portable build failed for $Target (exit $LASTEXITCODE)." }
+        & (Join-Path $PSScriptRoot 'compile-windows-portable.ps1') -Target $Target -Repository $Repository
     }
     foreach ($path in @($gui,$cli)) {
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required portable binary is missing: $path" }

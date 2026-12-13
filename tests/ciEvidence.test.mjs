@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {fingerprint,inputIncludes,testGroup,makePlan,publicationReady,eligibleRun,artifactFor,verifyArchive,sameRecipe,latestJobs,workflowPath,legacyWorkflow,suites} from "../scripts/ci-evidence.mjs";
 const blob=(path,c="a")=>({path,type:"blob",mode:"100644",sha:c.repeat(40)});
-const entries=[blob("src/lib/app.ts"),blob("src-tauri/src/lib.rs"),blob("package.json"),blob("package-lock.json"),blob("src-tauri/Cargo.lock"),blob("README.md"),blob("docs/audit.md"),blob("site/index.html"),blob("tests/feature.test.ts"),blob("tests/releaseWorkflow.test.mjs"),blob("tests/site.test.mjs"),blob("tests/portable-windows.ps1"),blob("tests/external-cli-windows.ps1"),blob("tests/ghost-zip-integration.ps1"),blob("scripts/package-windows-portable.ps1"),blob("scripts/release-artifacts.mjs"),blob("scripts/ci-evidence.mjs"),{...blob(workflowPath),sha:legacyWorkflow},blob(".github/audit-ci-request.json")];
+const entries=[blob("src/lib/app.ts"),blob("src-tauri/src/lib.rs"),blob("package.json"),blob("package-lock.json"),blob("src-tauri/Cargo.lock"),blob("README.md"),blob("docs/audit.md"),blob("site/index.html"),blob("tests/feature.test.ts"),blob("tests/releaseWorkflow.test.mjs"),blob("tests/site.test.mjs"),blob("tests/portable-windows.ps1"),blob("tests/external-cli-windows.ps1"),blob("tests/ghost-zip-integration.ps1"),blob("scripts/package-windows-portable.ps1"),blob("scripts/compile-windows-portable.ps1"),blob("scripts/release-artifacts.mjs"),blob("scripts/ci-evidence.mjs"),{...blob(workflowPath),sha:legacyWorkflow},blob(".github/audit-ci-request.json")];
 const change=(rows,path)=>rows.map(e=>e.path===path?{...e,sha:"b".repeat(40)}:e);
 const step=name=>({name,conclusion:"success"});
 const job=(name,...steps)=>({name,conclusion:"success",run_attempt:1,completed_at:"2026-01-01T00:01:00Z",started_at:name.startsWith("Integration (")?"2026-01-01T00:02:00Z":"2026-01-01T00:00:00Z",steps:steps.map(step)});
@@ -93,4 +93,14 @@ test("integration evidence must belong to the selected package attempt",()=>{
 test("a later contract failure cannot erase successful application steps",()=>{
  const failed=jobs.map(j=>j.name==="Frontend typecheck and tests"?{...j,conclusion:"failure"}:j);
  assert.equal(makePlan(entries,[{...history[0],jobs:failed}]).app,123);
+});
+
+test("package-only changes reuse compiled raw binaries but require fresh exact ZIP evidence",()=>{
+ const path="scripts/package-windows-portable.ps1",next=change(entries,path);
+ assert.equal(fingerprint(entries,"build"),fingerprint(next,"build"));
+ assert.notEqual(fingerprint(entries,"package"),fingerprint(next,"package"));
+ const p=makePlan(next,history);assert.equal(p.raw.id,11);assert.equal(p.package,null);
+ const compiler=change(entries,"scripts/compile-windows-portable.ps1");
+ assert.notEqual(fingerprint(entries,"build"),fingerprint(compiler,"build"));
+ assert.equal(makePlan(compiler,history).raw,null);
 });

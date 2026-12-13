@@ -16,7 +16,7 @@ export const testGroups=["app","contracts","site"];
 const contractTests=new Set(["tests/releaseArtifacts.test.mjs","tests/releaseGate.test.mjs","tests/releaseWorkflow.test.mjs","tests/ciEvidence.test.mjs"]);
 const siteTests=new Set(["tests/site.test.mjs","tests/site-source.test.mjs"]);
 const integrationTests=new Set(["tests/portable-windows.ps1","tests/external-cli-windows.ps1","tests/ghost-zip-integration.ps1"]);
-const ciScripts=new Set(["scripts/ci-evidence.mjs","scripts/release-artifacts.mjs","scripts/release-gate.mjs","scripts/publish-windows-release.mjs","scripts/verify-cli.mjs","scripts/native-coverage.ps1","scripts/check-windows-runner.ps1","scripts/package-windows-portable.ps1","scripts/package-unix-cli.sh"]);
+const ciScripts=new Set(["scripts/ci-evidence.mjs","scripts/release-artifacts.mjs","scripts/release-gate.mjs","scripts/publish-windows-release.mjs","scripts/verify-cli.mjs","scripts/native-coverage.ps1","scripts/check-windows-runner.ps1","scripts/package-windows-portable.ps1","scripts/compile-windows-portable.ps1","scripts/package-unix-cli.sh"]);
 const siteScripts=new Set(["scripts/build-site.mjs","scripts/site-source.mjs"]);
 const isRequest=p=>/^\.github\/(?:audit-ci|release|ci)-request\.json$/.test(p);
 const isDoc=p=>p.startsWith("docs/")||/^[^/]+\.md$/i.test(p)||p==="SECURITY_CONTACTS";
@@ -35,8 +35,8 @@ export function inputIncludes(stage,p){
  switch(stage){
  case "app": return runtime||testGroup(p)==="app"||p.startsWith("tests/")&&!isTest(p)&&!integrationTests.has(p);
  case "native": return runtime&&(!p.startsWith("src/")||!/[.](?:ts|tsx|js|jsx|svelte|css|html)$/i.test(p))||p.startsWith("tests/")&&!isTest(p)&&!integrationTests.has(p)||p==="scripts/native-coverage.ps1"||p==="scripts/check-windows-runner.ps1";
- case "build": return runtime||p==="scripts/package-windows-portable.ps1"||p==="scripts/check-windows-runner.ps1";
- case "package": return inputIncludes("build",p)||p==="scripts/release-artifacts.mjs";
+ case "build": return runtime||p==="scripts/compile-windows-portable.ps1"||p==="scripts/check-windows-runner.ps1";
+ case "package": return inputIncludes("build",p)||p==="scripts/package-windows-portable.ps1"||p==="scripts/release-artifacts.mjs";
  case "contracts": return isGithub(p)||ciScripts.has(p)||contractTests.has(p)||["package.json","package-lock.json","src-tauri/Cargo.toml","src-tauri/Cargo.lock","src-tauri/tauri.conf.json"].includes(p);
  case "site": return isDoc(p)||isSite(p)||siteTests.has(p)||p.startsWith("static/")||p==="package.json"||p==="package-lock.json";
  case "portable":case "reclaim":case "cli":case "ghost":

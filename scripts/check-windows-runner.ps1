@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory=$true)]
     [ValidateSet('x86_64-pc-windows-msvc','aarch64-pc-windows-msvc')]
-    [string]$Target
+    [string]$Target,
+    [switch]$ExactReleaseToolchain
 )
 $ErrorActionPreference = 'Stop'
 # Inspect the existing tools only. Never invoke rustup installation, winget,
@@ -46,5 +47,16 @@ if ($LASTEXITCODE -ne 0) { throw 'Existing Cargo is unavailable.' }
 $lib = & rustc.exe --print target-libdir --target $Target
 if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $lib -PathType Container) -or !(Get-ChildItem -LiteralPath $lib -Filter 'libstd-*.rlib' -File | Select-Object -First 1)) {
     throw "Rust standard library for $Target is missing. Check the workflow toolchain setup."
+}
+if ($ExactReleaseToolchain) {
+    $verbose = (& rustc.exe -Vv | Out-String)
+    if ($LASTEXITCODE -ne 0 -or ([string]$node).Trim() -cne 'v24.23.0' -or
+        ([string]$npm).Trim() -cne '11.21.3' -or
+        ([string]$rust) -notmatch '^rustc 1\.100\.1 ' -or
+        $verbose -notmatch '(?m)^commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\s*
+ -or
+        ([string]$cargo) -notmatch '^cargo 1\.100\.1 \(3acc79c0c ' ) {
+        throw 'Resolved toolchain differs from the reviewed release profile.'
+    }
 }
 Write-Output "Existing tools: $node; npm $npm; $rust; $cargo; target $Target"

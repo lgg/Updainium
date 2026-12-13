@@ -37,7 +37,11 @@ test("one read-only Windows producer, independent gates and resumable artifact h
  assert.match(jobs.build,/\.package == null/);
  assert.match(jobs.build,/\.raw == null/);
  assert.match(jobs.build,/restore raw/);
- assert.equal((audit.match(/-BuildOnly/g)||[]).length,1);
+ assert.equal((audit.match(/compile-windows-portable\.ps1 -Target/g)||[]).length,1);
+ assert.doesNotMatch(jobs.package,/compile-windows-portable/);
+ assert.equal((audit.match(/toolchain: '1\.100\.1'/g)||[]).length,2);
+ for(const workflow of [audit,release]){assert.doesNotMatch(workflow,/node-version: 24\s*$/m);assert.match(workflow,/node-version: '24\.23\.0'/);}
+ assert.match(jobs.native,/windowsSchedulerPolicy\.test\.ps1/);assert.match(jobs.native,/windowsPortableProcess\.test\.ps1/);
  assert.match(jobs.build,/stage-raw/);
  assert.match(jobs.package,/needs: \[preflight, frontend, native, build\]/);
  assert.match(jobs.package,/needs\.build\.result == 'success'/);
