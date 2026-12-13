@@ -118,6 +118,8 @@ try {
                     (Test-Path -LiteralPath (Join-Path $extracted 'app-data'))) {
                     throw 'Extracted portable package did not resolve its own empty catalog without writing data.'
                 }
+                $notices = (& (Join-Path $extracted 'updainium-cli.exe') --licenses) -join "`n"
+                if ($LASTEXITCODE -ne 0 -or !$notices.StartsWith('UPDAINIUM-RELEASE-NOTICES-V1') -or !$notices.EndsWith('END UPDAINIUM-RELEASE-NOTICES-V1')) { throw 'The verified portable package lacks complete offline notices.' }
                 & node.exe scripts/verify-cli.mjs (Join-Path $extracted 'updainium-cli.exe')
                 if ($LASTEXITCODE -ne 0) { throw 'Extracted portable CLI contract failed.' }
             } finally { $env:UPDAINIUM_CONFIG_DIR = $previousConfig }
