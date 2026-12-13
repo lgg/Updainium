@@ -114,3 +114,46 @@ Current evidence: Direct comparison 6968f94..cf72ae3 changes seven legacy workfl
 The full 60-commit subject/path ledger is complete, but some legacy patch-level equivalence and platform-specific acceptance are still unverified. Keep develop/v1.9.0-package-integrations. Do not mark all A01–A109 accepted, close #29/#18, or declare full audit complete from these targeted checks. Native WinGet query architecture is deliberately different from the legacy PowerShell-client path; exact CLI table parsing fails closed when evidence is ambiguous. All current adapter/native acceptance boundaries remain in docs/native-managers.md.
 
 The user requested preparation without intermediate CI or publication. Keep the candidate in release/v2.0.2 until remaining audit is resolved and explicit final release authorization is given under RELEASE.md. No tag or release request mutation.
+
+
+## Subsequent legacy patch reconciliation (2026-12-13)
+
+This section supersedes the earlier "no missing functionality confirmed" statement for the groups below. The reference branch remains intact.
+
+### Recovered behavior
+
+| Candidate commit | Confirmed difference and resolution |
+|---|---|
+| `e51c281` | Portable appearance lost the legacy restrictions on CSS image functions and recognizable credential markers, including raw comments. Restored paired TS/Rust guards and regression cases. |
+| `c7404c0` | Legacy private repository tracking was not eligible for native switching. Restored that boundary in UI/deep-link and pure migration logic. Retain private-catalog provenance for permitted switches and bind it to the confirmation signature. |
+| `e002458` | Local hash rechecking could accept previously unrecorded unsigned cache bytes. Require prior digest or published checksum; preserve legitimate new-download behavior. Recovered mismatched private-provider host and empty URL-delimiter rejection; added corresponding native/TS checks. Restored legacy rejection of spaces immediately preceding the CSS extension, without forbidding ordinary spaced names. |
+| `9a79e66` | Portable backup had lost release-note translation language. Restore the selected language using the exact 52 supported UI values and a shared TS/Rust contract. Do not export translation enablement, credentials or model consent; a changed restored language requires explicit local enabling, an unchanged language retains existing local consent. Update the mounted settings controls after import. |
+
+Free-form library search filters remain device-local rather than being sent in JSON/Gist backups. This is a deliberate privacy boundary: the text can contain sensitive identities or secrets not captured by the source-list private sharing check. The legacy filter preference block has not been restored wholesale. A future portable filter design would need an independently reviewed privacy projection and UI restore lifecycle.
+
+### Legacy files and superseded contracts
+
+The 77-path legacy comparison has 30 paths absent by name from the current tree. The missing-name inventory was checked against the modern tree, including the following replacement groups. These are architecture mappings, not claims that every old line has a one-to-one equivalent.
+
+- Four historical documents (backup-v2, gist-sync, package-managers, roadmap-audit-1.8-1.9) have current counterparts in docs/backups.md, docs/native-managers.md, docs/branch-reconciliation.md and the audit/traceability reports.
+- Eleven manager-specific Rust files moved into package_managers/adapters (brew became homebrew). The old mod/operations/runner files are represented by package_managers.rs, actions.rs, query.rs, process.rs and journal.rs. Exact scope, candidate revision and local manager authorization remain mandatory.
+- private_repositories.rs, PrivateRepositoryAccess.svelte and privateRepositories.ts are represented by private_provider.rs, PrivateProviderSettings.svelte and privateAccess.ts. Recovered the older explicit provider-host validation above.
+- PackageImport.svelte and packageMatches.ts are represented by ManagerDiscovery.svelte, NativeInventoryPreview.svelte, packageIdentity.ts and nativeMigration.ts. Exact scoped identities replace the old unknown-scope stored package model; RPM repository is a local native option rather than another package identity. No stale unknown-scope or alternate RPM origin aliases are imported as executable authority.
+- backupAppearance.ts and backupPreferences.ts are represented by appearance.rs, appearanceModel.ts and backup.ts. Local paths, credentials, execution switches, unreviewed translation activation and free-form filters remain excluded.
+- cachedIntegrity.ts is represented by downloadCache.ts; restored its missing unsigned baseline rejection.
+- The four removed test files (backupRestoreIdentity, cachedIntegrity, packageIdentity, privateRepositories) were compared with the current backup.test.mjs, appearanceModel.test.ts, downloadCache.test.ts, packageIdentity.test.ts, nativeMigration.test.ts and privateAccess.test.mjs tests. The identified gaps above now have explicit regression assertions in current test files.
+- Old explicit asset-extension selection rejects equal-ranked downloads in the current production releaseCheck.ts path (requireUnique=true). The generic helper also supports explicit caller-selected behavior; do not infer production ambiguity from that default in isolation.
+- Installer-intent preservation now uses native operation-attempt journals and protected history rather than the old installer-starting history enum. Scope refinement, RPM origin, native operation conflict checks and independent observed-version evidence must not be weakened to reproduce the older identity schema.
+
+### Evidence in this continuation
+
+- 9 isolated CSS conditions and 5 migration conditions passed (exact committed function bodies with minimal type stripping; migration uses dependency fixtures).
+- 10 isolated new cache/theme conditions passed; the URL checks could not execute in that V8 environment.
+- 15 private-provider assertions passed in local Node 22 using a verbatim committed source excerpt and Node's real URL parser. This does not constitute a complete checkout test.
+- 9 isolated translation backup projection/restoration/contract checks passed, including all 52 language choices and no imported model activation. The Gist canonicalizer retains the projected language through its existing plugin projection.
+- Additional marker scan of 12 files: nativeObservation.ts, nativeActionReview.ts, nativeCompletionHistory.ts, nativeInventoryAdapter.ts, gistSyncPrivacy.ts, gistSyncJournal.ts, backupInput.ts and five related native/Gist/backup review tests. No matches for the reviewed skip/ignore/trivial-assertion/TODO/workaround patterns. Previous scan of 12 largest sources also found no such markers. A marker scan is not a semantic review of every source or test.
+- DNS still prevents a local GitHub checkout; Cargo and Windows PowerShell are unavailable. The new Rust and full Node test suites have not been executed. Do not promote the previous 2.0.1 CI to this changed candidate.
+
+### Remaining release boundaries
+
+All 60 unique legacy commit subjects are accounted for in the ledger and the 77-file inventory has been compared with the current tree; the recovered regressions are committed. The semantic review of every old patch, every source/test file and live installed GUI/native behavior is not complete. Keep the legacy v1.9 reference branch, draft PR #31, and the original audit issues open until those criteria are resolved. Master and the published v2.0.1 release remain unchanged. No intermediate CI or publication was requested or initiated; final verification remains GitHub-hosted windows-2022, Windows x64 Portable ZIP only.
