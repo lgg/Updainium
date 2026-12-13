@@ -248,7 +248,9 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
         row.as_object_mut().unwrap().remove("releaseTag");
         row["checkedAt"]=json!(httpdate::fmt_http_date(SystemTime::now()));
         row["releaseCheckSucceeded"]=json!(true);
-        row["externalStatus"]=json!({"installedVersion":installed,"latestVersion":latest,"releaseCheckedAt":now,"installedCheckedAt":now,"releaseSucceeded":true,"updateState":state});
+        // A successful observation replaces stale observation errors. An unresolved mutation remains in its independent durable operation journal/history.
+        row["error"]=json!(if (installed.is_none()&&available.is_some())||installed.is_some()&&public_installed.is_none()||latest.is_some()&&public_latest.is_none(){"Native package evidence is incomplete or inconsistent."}else{""});
+        row["externalStatus"]=json!({"installedVersion":installed,"latestVersion":latest,"releaseCheckedAt":now,"installedCheckedAt":now,"releaseSucceeded":true,"updateState":public_state});
         changed=true;
         rows.push(json!({"id":id,"installedVersion":public_installed,"latestVersion":public_latest,"updateState":public_state,"checkedAt":now}));
     }

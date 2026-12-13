@@ -42,7 +42,7 @@ fn valid(record:&PendingNative)->bool{
             result.installed_version.as_deref().is_none_or(version)&&
             match record.kind{Kind::Uninstall=>result.installed_version.is_none(),_=>result.installed_version.is_some()})&&record.process.as_ref().is_none_or(|p|record.schema==2&&p.pid>0&&!p.creation.is_empty()&&p.creation.len()<=128&&!p.creation.chars().any(char::is_control))&&crate::external::valid_id(&record.attempt_id)&&crate::external::valid_id(&record.source_id)&&
         adapters::valid_identity(&record.identity)&&record.from.as_deref().is_none_or(version)&&record.to.as_deref().is_none_or(version)&&
-        match (&record.from_revision,&record.to_revision){(None,None)=>true,(Some(from),Some(to))=>record.schema==2&&record.kind==Kind::Update&&from!=to&&super::actions::valid_revision(&record.identity.manager,from)&&super::actions::valid_revision(&record.identity.manager,to),_=>false}&&
+        match (&record.from_revision,&record.to_revision){(None,None)=>true,(Some(from),None)=>record.schema==2&&record.kind==Kind::Uninstall&&super::actions::valid_revision(&record.identity.manager,from),(Some(from),Some(to))=>record.schema==2&&record.kind==Kind::Update&&from!=to&&super::actions::valid_revision(&record.identity.manager,from)&&super::actions::valid_revision(&record.identity.manager,to),_=>false}&&
         match record.kind{Kind::Install=>record.from.is_none(),Kind::Update=>record.from.is_some()&&record.to.is_some(),Kind::Uninstall=>record.from.is_some()&&record.to.is_none()}
 }
 fn sync_directory(dir:&Path)->Result<(),String>{

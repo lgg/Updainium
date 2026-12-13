@@ -1367,7 +1367,7 @@ const downloadStatusLabel = $derived(
   function nativeReviewMessage(plan:NativeActionReview):string{
     const {identity,kind,expectedInstalled:installed,target,options,expectedRevision,targetRevision}=plan;
     return t("nativeManagers.confirmAction",{manager:identity.manager,package:identity.id,source:identity.source,scope:identity.scope,variant:identity.variant??"—",operation:t("actions."+kind),version:target??(kind==="install"?options?.installVersion:installed)??"—"})+
-      (expectedRevision&&targetRevision?"\n"+t("nativeManagers.revisionTransition",{from:expectedRevision,to:targetRevision}):"")+
+      (expectedRevision? "\n"+(targetRevision?t("nativeManagers.revisionTransition",{from:expectedRevision,to:targetRevision}):t("nativeManagers.installedRevision",{revision:expectedRevision})):"")+
       (options&&identity.manager==="winget"?"\n"+t("nativeManagers.optionsReview",{architecture:options.architecture??"auto",mode:options.interactive?"interactive":"noninteractive"}):"")+
       (kind==="install"&&options?.installLocation?"\n"+t("nativeManagers.installLocation")+": "+options.installLocation:"")+
       (kind==="install"&&options?.channel?"\n"+t("nativeManagers.channel")+": "+options.channel:"")+
@@ -4039,7 +4039,7 @@ const downloadStatusLabel = $derived(
             <p>{t("nativeManagers.processStatus."+(nativePending.processStatus??"unknown"))}</p>
             {#if nativePending.supervised}<p>{t("nativeManagers.supervisorActive")}</p>{/if}
             {#if typeof nativePending.elapsedMs==="number"}<p>{t("nativeManagers.elapsed",{seconds:Math.floor(nativePending.elapsedMs/1000)})}</p>{/if}
-            {#if nativePending.record.fromRevision&&nativePending.record.toRevision}<p>{t("nativeManagers.revisionTransition",{from:nativePending.record.fromRevision,to:nativePending.record.toRevision})}</p>{/if}
+            {#if nativePending.record.fromRevision}<p>{nativePending.record.toRevision?t("nativeManagers.revisionTransition",{from:nativePending.record.fromRevision,to:nativePending.record.toRevision}):t("nativeManagers.installedRevision",{revision:nativePending.record.fromRevision})}</p>{/if}
             {#if nativePending.record.verifiedCompletion}<p>{t("nativeManagers.completionReview",{version:nativePending.record.verifiedCompletion.installedVersion??t("sourceStatus.notInstalled"),at:new Date(nativePending.record.verifiedCompletion.at).toLocaleString()})}</p>{/if}
           {/if}
           <div class="detail-actions">
