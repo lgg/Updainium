@@ -141,7 +141,15 @@ fn manager_query(manager:&str,request:package_managers::ManagerQuery)->ExitCode{
     }
 }
 
+#[cfg(windows)]
+#[path="../binary_identity.rs"]
+mod binary_identity;
+#[cfg(windows)]
+binary_identity::embed_identity!("cli");
+
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    std::hint::black_box(&BINARY_IDENTITY);
     let args: Result<Vec<_>,_> = std::env::args_os().skip(1).map(|a|a.into_string()).collect();
     let Ok(args) = args else { eprintln!("Arguments must be valid Unicode."); return ExitCode::from(2); };
     let command = match external::parse_cli(&args) {

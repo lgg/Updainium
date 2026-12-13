@@ -58,24 +58,15 @@ mod windows {
         Ok(repo.to_owned())
     }
     fn require_release_identity(path:&Path,version:[u32;3],arch:&str)->Result<(),String>{
-        use std::io::{Seek,SeekFrom};
         let identity:serde_json::Value=bounded_json(&path.join("updainium.portable"),4096)?;
         let expected=format!("{}.{}.{}",version[0],version[1],version[2]);
         if identity["version"].as_str()!=Some(expected.as_str())||identity["architecture"].as_str()!=Some(arch){
             return Err("Release distribution version or architecture is missing or differs from the reviewed asset.".into());
         }
         let machine=match arch{"x64"=>0x8664,"arm64"=>0xaa64,_=>return Err("Unsupported portable architecture.".into())};
-        for name in ["updainium.exe","updainium-cli.exe"]{
+        for (name,role) in [("updainium.exe","gui"),("updainium-cli.exe","cli")]{
             let mut file=open_package(&path.join(name))?;
-            let mut header=[0u8;64];file.read_exact(&mut header).map_err(err)?;
-            if &header[..2]!=b"MZ"{return Err("Invalid portable PE header.".into());}
-            let offset=u32::from_le_bytes(header[60..64].try_into().unwrap()) as u64;
-            if !(64..=1024*1024).contains(&offset)||offset+26>file.metadata().map_err(err)?.len(){return Err("Invalid portable PE offset.".into());}
-            file.seek(SeekFrom::Start(offset)).map_err(err)?;
-            let mut pe=[0u8;26];file.read_exact(&mut pe).map_err(err)?;
-            if &pe[..4]!=b"PE\0\0"||u16::from_le_bytes([pe[4],pe[5]])!=machine||u16::from_le_bytes([pe[24],pe[25]])!=0x20b{
-                return Err("Portable binary architecture differs from the reviewed release.".into());
-            }
+            crate::binary_review::require_identity(&mut file,machine,&expected,role)?;
         }
         Ok(())
     }

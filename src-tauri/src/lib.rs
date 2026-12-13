@@ -16,6 +16,8 @@ mod backup;
 mod cache_permissions;
 mod download_control;
 mod download_budget;
+#[cfg(any(windows,test))]
+mod binary_review;
 mod request_registry;
 mod shutdown_gate;
 use download_control::{transfer_ready,controlled_digest,reviewed_digest,DigestReview,open_partial,backoff_delay,is_strong_etag,parse_resume_range};

@@ -45,16 +45,38 @@ try {
     if ($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Portable package requires an exact stable version.' }
     $expectedMachine = if ($arch -eq 'arm64') { 0xAA64 } else { 0x8664 }
     foreach ($path in @($gui,$cli)) {
+        $role = if ($path -eq $gui) { 'gui' } else { 'cli' }
+        $expectedIdentity = [Text.Encoding]::ASCII.GetBytes("UPDAINIUM-BINARY-V1|$role|$version|END" + [char]0)
         $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
         $reader=[IO.BinaryReader]::new($stream)
         try {
-            if ($stream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5A4D) { throw 'Invalid portable PE header.' }
+            if ($stream.Length -lt 64 -or $stream.Length -gt 2GB -or $reader.ReadUInt16() -ne 0x5A4D) { throw 'Invalid portable PE header.' }
             $stream.Position=60; $offset=$reader.ReadUInt32()
             if ($offset -lt 64 -or $offset -gt 1MB -or [long]$offset+26 -gt $stream.Length) { throw 'Invalid portable PE offset.' }
             $stream.Position=$offset
             if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne $expectedMachine) { throw 'Portable binary architecture differs from selected target.' }
+            $sections=$reader.ReadUInt16()
+            $stream.Position=[long]$offset+20; $optional=$reader.ReadUInt16()
             $stream.Position=[long]$offset+24
-            if ($reader.ReadUInt16() -ne 0x20B) { throw 'Expected a PE32+ portable binary.' }
+            if ($reader.ReadUInt16() -ne 0x20B -or $sections -lt 1 -or $sections -gt 96 -or $optional -lt 112 -or $optional -gt 4096) { throw 'Invalid PE32+ section layout.' }
+            $table=[long]$offset+24+$optional; $end=$table+40*[long]$sections
+            if ($end -gt $stream.Length) { throw 'Truncated portable section table.' }
+            $found=$false
+            for($i=0;$i -lt $sections;$i++){
+                $stream.Position=$table+40*[long]$i
+                $name=$reader.ReadBytes(8)
+                if([BitConverter]::ToString($name) -cne '2E-75-70-64-69-64-00-00'){continue}
+                $virtual=$reader.ReadUInt32();$null=$reader.ReadUInt32();$size=$reader.ReadUInt32();$start=$reader.ReadUInt32()
+                if($found -or $virtual -ne $expectedIdentity.Length -or $size -lt $virtual -or $size -gt 4096 -or $start -lt $end -or [long]$start+$size -gt $stream.Length){throw 'Invalid embedded portable build identity.'}
+                $stream.Position=$start;$data=$reader.ReadBytes([int]$size)
+                if($data.Length -ne $size){throw 'Truncated portable identity.'}
+                for($j=0;$j -lt $data.Length;$j++){
+                    $expectedByte=if($j -lt $expectedIdentity.Length){$expectedIdentity[$j]}else{0}
+                    if($data[$j] -ne $expectedByte){throw "Wrong independently embedded $role version or identity."}
+                }
+                $found=$true
+            }
+            if(!$found){throw "Missing independently embedded $role identity."}
         } finally { $reader.Dispose() }
     }
     $out = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $bin 'bundle\portable' }
