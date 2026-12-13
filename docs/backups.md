@@ -127,3 +127,6 @@ Manual uploads and automatic sync are distinct authorizations. After a successfu
 
 
 New JSON exports are published exclusively: if another process creates the selected filename while the backup is staged, Updainium refuses replacement. Existing files explicitly selected for overwrite retain checked atomic replacement; this is not a lock or compare-and-swap against arbitrary concurrent external editors. Filesystems without exclusive publication support reject new exports instead of silently using an overwriting fallback.
+
+
+A merge preserves existing local installation routes and release credentials. If the matching incoming backup explicitly marks the source as originating in a private catalog, that provenance is retained (and cannot be cleared by a public backup), so later public export and automatic Gist consent checks remain conservative. Portable repository URLs must fit the native 4,096-byte identity limit and cannot contain control characters or surrounding whitespace.

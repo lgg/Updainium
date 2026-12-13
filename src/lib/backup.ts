@@ -1,4 +1,5 @@
 import {ignoreTimestamp} from "./ignorePolicy.ts";
+import {backupRepositoryUrl,mergeBackupProvenance} from "./backupInput.ts";
 import {portableSubscriptions,localSubscriptions} from "./sharedCatalog.ts";
 import {reviewOnlyEntry} from "./automaticConsent.ts";
 import {validSourceId} from "./sourceId.ts";
@@ -131,11 +132,12 @@ export function parseBackup(text: string): Backup {
         typeof source.repo !== "string" || !source.repo.trim() || typeof source.url !== "string") {
       throw new Error(t("backup.invalidApp"));
     }
-    const url = new URL(source.url);
     const native = source.packageIdentity !== undefined;
-    if (native ? !validPackageSource(source) : (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname.split("/").filter(Boolean).length < 2)) {
-      throw new Error(t("backup.sourcesMustBeHttps"));
-    }
+    let url:URL;
+    try{
+      if(native&&!validPackageSource(source))throw Error("Invalid native package identity.");
+      url=native?new URL(source.url):backupRepositoryUrl(source.url);
+    }catch{throw new Error(t("backup.sourcesMustBeHttps"));}
     const key = sourceKey(url.href);
     if (ids.has(source.id) || urls.has(key)) throw new Error(t("backup.duplicateApps"));
     ids.add(source.id);
@@ -294,7 +296,11 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
     const local=matches[0];
     if(local&&source.packageIdentity&&!validPackageSource(local))throw Error("Existing local native package binding is invalid; repair the catalog before restoring.");
     if(local&&local.privateProvider!==undefined&&!privateRepositoryUrl(String(local.url),local.privateProvider))throw Error("Existing local private provider binding is invalid; repair the catalog before restoring.");
-    if (mode === "merge" && local) continue;
+    if (mode === "merge" && local) {
+      const protectedLocal=mergeBackupProvenance(local,source);
+      if(protectedLocal!==local)result[result.indexOf(local)]=protectedLocal;
+      continue;
+    }
     let id = local ? String(local.id) : source.id;
     if (!local && used.has(id)) {
       do { id = crypto.randomUUID(); } while (used.has(id));

@@ -356,3 +356,25 @@ test("replacement retains matching local installed normalization but never impor
  const changed=parseBackup(JSON.stringify({...fixture(),sources:[{...source,versionExtractionPattern:"(\\d+)"}]}));
  assert.equal(restoreSources(changed,[local],"replace")[0].installedNormalization,undefined);
 });
+
+
+test("portable repository input rejects control characters and native-incompatible byte lengths",()=>{
+ const raw=fixture();
+ for(const url of ["https://github.com/owner/a\tb"," https://github.com/owner/app","https://github.com/owner/app\u0085","https://github.com/owner/"+ "a".repeat(4096),"https://github.com/owner/"+ "é".repeat(2048),"https://github.com/owner/\ud800"]){
+  assert.throws(()=>parseBackup(JSON.stringify({...raw,sources:[{...raw.sources[0],url}]})));
+ }
+ const url="https://forge.example:8443/group/subgroup/app";
+ const backup=parseBackup(JSON.stringify({...raw,sources:[{...raw.sources[0],url}]}));
+ assert.equal(backup.sources[0].url,url);
+});
+test("merge retains private catalog provenance without rebinding matching local entries",()=>{
+ const raw=fixture();const source={...raw.sources[0],privateCatalogOrigin:true};
+ const backup=parseBackup(JSON.stringify({...raw,sources:[source]}));
+ const local={...raw.sources[0],id:"local",appIdentifier:"local.app",portableDirectory:"C:/Apps/Example",version:"local-version",assetPattern:"local"};
+ const merged=restoreSources(backup,[local],"merge");
+ assert.deepEqual(merged,[{...local,privateCatalogOrigin:true}]);assert.equal(local.privateCatalogOrigin,undefined);
+ const exported=createBackup({sources:merged,backgroundEnabled:false});
+ assert.equal(exported.sources[0].privateCatalogOrigin,true);assert.equal(exported.sources[0].portableDirectory,undefined);
+ const plain=parseBackup(JSON.stringify(raw));
+ assert.equal(restoreSources(plain,merged,"merge")[0].privateCatalogOrigin,true);
+});
