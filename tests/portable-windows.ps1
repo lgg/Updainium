@@ -288,9 +288,20 @@ try {
     Assert ($state.version -eq 'v1') 'Rollback failed'
     Assert (Test-Path (Join-Path $directory 'obsolete.txt')) 'Previous files were not restored'
     New-Transaction
-    Copy-Item -LiteralPath $backup -Destination (Join-Path $txn 'stage') -Recurse
+    # A legacy recovery fixture must use a real managed tree, not Copy-Item:
+    # copying under an elevated token can assign Administrators ownership.
+    # Rename the existing backup into the simulated stage, preserving NTFS ACLs.
+    $legacyStage=Join-Path $txn 'stage'
+    $legacyAcl=@{}
+    foreach($entry in (@(Get-Item -LiteralPath $backup)+@(Get-ChildItem -LiteralPath $backup -Recurse -Force))){
+        $legacyAcl[$entry.FullName.Substring($backup.Length)]=(Get-Acl -LiteralPath $entry.FullName).Sddl
+    }
+    [IO.Directory]::Move($backup,$legacyStage)
     [IO.Directory]::Move($directory, (Join-Path $txn 'current'))
-    [IO.Directory]::Move((Join-Path $txn 'stage'), $directory)
+    [IO.Directory]::Move($legacyStage, $directory)
+    foreach($relative in $legacyAcl.Keys){
+        Assert ((Get-Acl -LiteralPath ($directory+$relative)).Sddl -ceq $legacyAcl[$relative]) "Legacy promotion changed original ACL: $relative"
+    }
     Assert ((Run-Operation status).version -eq 'v2') 'Promoted transaction was not recovered'
     Assert (!(Test-Path $txn)) 'Promoted transaction was not cleaned'
     Assert ((Run-Operation rollback).version -eq 'v1') 'Recovered backup could not be restored'
@@ -327,6 +338,16 @@ try {
     Run-Operation open-folder '' '' $foreign $true
     Run-Operation install $v2 'v2' $foreign $true
     Assert (Test-Path (Join-Path $foreign 'keep.txt')) 'Foreign folder was modified'
+    # Uninstall may only remove unchanged, privately owned package files.
+    $uninstallManifest=Get-Content -LiteralPath (Join-Path $directory '.updainium-portable.json') -Raw | ConvertFrom-Json
+    $ownerSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    foreach($managed in $uninstallManifest.files){
+        $managedPath=Join-Path $directory $managed.path
+        if((Test-Path -LiteralPath $managedPath -PathType Leaf) -and (Get-FileHash -LiteralPath $managedPath -Algorithm SHA256).Hash -ieq $managed.sha256){
+            $acl=Get-Acl -LiteralPath $managedPath
+            Assert ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $ownerSid -and !$acl.AreAccessRulesProtected -and !(@($acl.Access|Where-Object {!$_.IsInherited}).Count)) "Unexpected ACL on unchanged package file $managedPath : $($acl.Sddl)"
+        }
+    }
     $state = Run-Operation uninstall
     Assert (!$state.version) 'Uninstalled version still detected'
     Run-Operation open-folder '' '' $directory $true
