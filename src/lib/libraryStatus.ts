@@ -66,3 +66,8 @@ export function observedOperationVersion(input:{bound:boolean;observed:string|nu
   if(input.observed===null)return null;
   return validVersionIdentity(input.observed)?input.observed:undefined;
 }
+
+/** A batch confirmation authorizes one action, not a later change of intent. */
+export function reviewedPrimaryAction(reviewed:PrimaryAction|undefined,current:PrimaryAction,repairEligible:boolean):boolean{
+ return reviewed===current&&(["download","install","update","review"].includes(current)||current==="repair"&&repairEligible);
+}

@@ -138,10 +138,11 @@ export function t(key: string, params?: Record<string, unknown> | Locale): strin
     variables = params as Record<string, unknown>;
   }
   const active = currentLocale ?? getLocale();
-  const dict = dictionaries[active] ?? dictionaries[localeCodes[0] ?? "en"];
-  let value = lookup(dict, key) ?? lookup(dictionaries.en ?? {}, key) ?? lookup(dictionaries[localeCodes[0] ?? "en"] ?? {}, key) ?? key;
-  if(variables)value=formatMessage(value,variables,active);
-  return value;
+  for(const language of new Set([active,"en",localeCodes[0]??"en"])){
+    const value=lookup(dictionaries[language]??{},key);
+    if(value!==undefined)return variables?formatMessage(value,variables,language):value;
+  }
+  return key;
 }
 
 export function getLocale(): Locale {

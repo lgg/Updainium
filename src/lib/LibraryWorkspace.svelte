@@ -73,7 +73,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import type { ReleaseAsset } from "#lib/assets";
   import { repositoryPageUrl, storedReleasePageUrl } from "#lib/providers/releaseLinks";
   import {startOrdinaryInstallWatch,cancelOrdinaryInstallWatch,onOrdinaryInstallVerified} from "#lib/ordinaryInstallWatch";
-  import { directStatus, confirmedAbsent, versionEvidenceLabel, primaryAction, observedOperationVersion } from "#lib/libraryStatus";
+  import { directStatus, confirmedAbsent, versionEvidenceLabel, primaryAction, reviewedPrimaryAction, observedOperationVersion } from "#lib/libraryStatus";
   import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isRecent as isRecentSource } from "#lib/applicationFilters";
   import { registerCommand } from "#lib/commands";
   import { loadUserPlugins, resolveProvider, isBuiltInProvider } from "#lib/registry";
@@ -3167,9 +3167,10 @@ const downloadStatusLabel = $derived(
   function actionFor(source:TrackedSource){
     return primaryAction({allowed:lifecycleAllowed(source),trackingOnly:source.trackingOnly===true,blocked:isReleaseBlocked(source),bound:!!(source.appIdentifier||source.portableDirectory),observed:installedVersions[source.id],uncertain:checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id),repair:!!source.portableDirectory&&isInstalled(source)&&!portableStates[source.id]?.executable&&!hasUpdate(source),update:hasUpdate(source),review:needsManualVersionReview(source)});
   }
+  function canReplaceSelf(source:TrackedSource):boolean{return isSelfPortable(source)&&Boolean(selfPortable?.supportsSelfUpdate&&source.sha256&&/^v?\d+\.\d+\.\d+$/.test(source.releaseTag||source.version));}
   function installActionLabel(source: TrackedSource): string {
     if(!lifecycleAllowed(source))return t("trackedAuthority.delegated");
-    if(isSelfPortable(source))return downloading===source.id?t("installAction.updating"):hasUpdate(source)?t("portable.selfDownload"):t("portable.selfTracked");
+    if(isSelfPortable(source))return downloading===source.id?t("installAction.updating"):hasUpdate(source)?t(canReplaceSelf(source)?"portable.selfApply":"portable.selfDownload"):t("portable.selfTracked");
     if(downloading===source.id)return t(hasUpdate(source)?"installAction.updating":"installAction.installing");
     const labels={download:"actions.downloadAsset",install:"actions.install",update:"actions.update",repair:"portable.repair",review:"history.reviewUnknown",current:installedVersionIsCurrent(source)&&source.releaseCheckSucceeded===true?"sourceStatus.upToDate":"installAction.noEligibleUpdate",unknown:checkingInstalledIds.includes(source.id)?"installAction.checking":"sourceStatus.installationUnknown",blocked:"detail.releaseBlocked"};
     return t(labels[actionFor(source)]);
@@ -3193,6 +3194,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function runPrimaryAction(source: TrackedSource): Promise<void> {
+    if(weeklyRunning||scheduledCheckRunning)return;
     const current=sources.find(item=>item.id===source.id);
     if(!current||!installedSourceIsCurrent(source)||!sameReleaseAsset(current,source)||releaseSignature(current)!==releaseSignature(source)||!canInstallOrUpdate(current))return;
     if(actionFor(current)==="repair"){if(canRepairPortable(current))await repairPortable(current);return;}
@@ -3364,7 +3366,7 @@ const downloadStatusLabel = $derived(
       if(!current||!needsManualVersionReview(current)||!canInstallOrUpdate(current)||!sameReleaseAsset(current,source)||installedSignature(current)!==installedSignature(source))return false;
     }
     const selfUpdate = isSelfPortable(source);
-    const replaceSelf = selfUpdate && Boolean(selfPortable?.supportsSelfUpdate && source.sha256 && /^v?\d+\.\d+\.\d+$/.test(source.releaseTag||source.version));
+    const replaceSelf = canReplaceSelf(source);
     if (selfUpdate && !(await requestConfirm(t(replaceSelf?"portable.selfApplyConfirm":"portable.selfUpdateConfirm"), { actionLabel: t(replaceSelf?"portable.selfApply":"portable.selfDownload") }))) return false;
     if (anyOperationInFlight() || !sources.some((item) => item.id === source.id &&
         installedSignature(item) === installedSignature(source) && releaseSignature(item)===releaseSignature(source) && sameReleaseAsset(item,source) && item.releaseCheckSucceeded!==false && !isReleaseBlocked(item))) return false;
@@ -3722,14 +3724,14 @@ const downloadStatusLabel = $derived(
   async function batchInstallOrUpdate():Promise<void>{
     const selected=[...selectedAppIds];
     if(!selected.length)return;
-    const plans=new Map<string,{source:TrackedSource;native?:NativeActionReview;directBinding?:string}>();
+    const plans=new Map<string,{source:TrackedSource;native?:NativeActionReview;directBinding?:string;directAction?:ReturnType<typeof actionFor>}>();
     for(const id of selected){
       const source=sources.find(item=>item.id===id);
       if(!source)continue;
       if(source.packageIdentity){
         const native=canReviewNativeAction(source)?reviewNativeInstallOrUpdate(source,nativeObservationState(source)):undefined;
         if(native)plans.set(id,{source,native});
-      }else if(canInstallOrUpdate(source)&&!isSelfPortable(source))plans.set(id,{source,directBinding:directReviewBinding(source)});
+      }else if(canInstallOrUpdate(source)&&!isSelfPortable(source))plans.set(id,{source,directBinding:directReviewBinding(source),directAction:actionFor(source)});
     }
     if(!plans.size){showSnackbar(t("batch.skipReason.notInstallable"));return;}
     // Show exact operations rather than authorizing everything in a changing selection.
@@ -3746,10 +3748,10 @@ const downloadStatusLabel = $derived(
         return {sourceId:id,ok:result==="completed",skipped:result==="blocked"||result==="cancelled",outcome:result==="completed"?"verified":result==="blocked"?"skipped":result==="cancelled"?"cancelled":result==="reconciliation-required"?"reconciliation-required":"failed",
           error:result==="reconciliation-required"?t("operations.reconcile"):result==="failed"?t("operations.notCompleted"):undefined};
       }
-      if(pageDisposed||!canInstallOrUpdate(current)||isSelfPortable(current)||directReviewBinding(current)!==reviewed.directBinding||!sameReleaseAsset(current,reviewed.source))
+      if(pageDisposed||!canInstallOrUpdate(current)||isSelfPortable(current)||directReviewBinding(current)!==reviewed.directBinding||!sameReleaseAsset(current,reviewed.source)||!reviewedPrimaryAction(reviewed.directAction,actionFor(current),canRepairPortable(current)))
         return {sourceId:id,ok:false,skipped:true,skipReason:t("operations.notCompleted")};
       let outcome:BatchOutcome="failed",detail:string|undefined;
-      const ok=await downloadAndOpen(current,false,undefined,(status,error)=>{outcome=status;detail=error;});
+      const ok=await downloadAndOpen(current,reviewed.directAction==="repair",undefined,(status,error)=>{outcome=status;detail=error;});
       return {sourceId:id,ok,outcome,skipped:(outcome as BatchOutcome)==="cancelled",error:ok?undefined:detail??t("operations.notCompleted")};
     },progress=>showSnackbar(t("batch.progress",{completed:progress.completed,total:progress.total,status:t("batch."+progress.status)}),3000,progress.status==="failed"?"error":"info"),selectedControl());
     showBatchSummary(summary);
@@ -4359,7 +4361,7 @@ const downloadStatusLabel = $derived(
               class="detail-install-button"
               type="button"
               onclick={() => runPrimaryAction(selectedSource)}
-              disabled={!canInstallOrUpdate(selectedSource)}
+              disabled={weeklyRunning||scheduledCheckRunning||!canInstallOrUpdate(selectedSource)}
             >
               {#if downloading === selectedSource.id}<span class="button-spinner"></span>{/if}
               {installActionLabel(selectedSource)}
@@ -4665,9 +4667,9 @@ const downloadStatusLabel = $derived(
                   </Button>
                 </div>
               {:else if downloading !== selectedSource.id}
-                <Button class="detail-download" variant="text" type="button" onclick={() => downloadAndOpen(selectedSource)} disabled={isReleaseBlocked(selectedSource) || anyOperationInFlight() || Boolean(selectedSource.portableDirectory && (installedVersions[selectedSource.id] === undefined || installedCheckErrors.includes(selectedSource.id) || !portableSupported()))}>
+                <Button class="detail-download" variant="text" type="button" onclick={() => runPrimaryAction(selectedSource)} disabled={weeklyRunning||scheduledCheckRunning||!canInstallOrUpdate(selectedSource)}>
                   <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="M480-320 280-520l56-58 104 104v-326h80v326l104-104 56 58-200 200ZM240-160q-33 0-56.5-23.5T160-240v-120h80v120h480v-120h80v120q0 33-23.5 56.5T720-160H240Z"/></svg>
-                  {isSelfPortable(selectedSource) ? t("portable.selfDownload") : selectedSource.portableDirectory ? t("portable.installPackage") : t("actions.downloadAsset")}
+                  {installActionLabel(selectedSource)}
                 </Button>
               {/if}
             {/if}
