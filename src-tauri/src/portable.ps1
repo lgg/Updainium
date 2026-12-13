@@ -664,12 +664,24 @@ function Move-CompareSecurity([string]$source,[string]$target,$entries){
     }
 }
 function Move-Stage([string]$folder,$item){
-    if(!(Check-Item $folder)){[IO.Directory]::CreateDirectory($folder)|Out-Null}
+    Initialize-ReclaimMetadata
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    if(!(Check-Item $folder)){
+        [IO.Directory]::CreateDirectory($folder)|Out-Null
+        if((Get-Acl -LiteralPath $item.from).GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $sid.Value){Set-StagedCurrentOwner $folder $true}
+    }
     Check-Ancestors $folder
     foreach($e in $item.entries){
         if($moveClock.Elapsed.TotalSeconds -gt 180){Fail 'Relocation time limit exceeded.'}
         $target=Join-Path $folder $e.path
-        if($e.kind -eq 'directory'){[IO.Directory]::CreateDirectory($target)|Out-Null;Check-Ancestors $target;continue}
+        if($e.kind -eq 'directory'){
+            if(!(Check-Item $target)){
+                [IO.Directory]::CreateDirectory($target)|Out-Null
+                if((Get-Acl -LiteralPath (Join-Path $item.from $e.path)).GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $sid.Value){Set-StagedCurrentOwner $target $true}
+            }
+            Check-Ancestors $target
+            continue
+        }
         Check-Ancestors ([IO.Path]::GetDirectoryName($target))
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))|Out-Null
         if(!(Check-Item $target)){
@@ -677,6 +689,7 @@ function Move-Stage([string]$folder,$item){
                 $stream=[IO.File]::Open($target,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
                 try{$data=[Text.UTF8Encoding]::new($false).GetBytes($item.manifest);$stream.Write($data,0,$data.Length);$stream.Flush($true)}finally{$stream.Dispose()}
             }else{[IO.File]::Copy((Join-Path $item.from $e.path),$target,$false)}
+            if((Get-Acl -LiteralPath (Join-Path $item.from $e.path)).GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $sid.Value){Set-StagedCurrentOwner $target $false}
         }
         $hash=if($e.path -ieq $marker){Move-TextHash $item.manifest}else{$e.hash}
         if((Move-Hash $target) -cne $hash){Fail 'Staged copy is incomplete or modified. Original files are retained.'}
