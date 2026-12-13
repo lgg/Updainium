@@ -644,25 +644,33 @@ pub(super) fn query_until(manager:&str,request:ManagerQuery,cancel:Option<&Atomi
     let descriptor=adapters::contracts().get(manager).filter(|item|item.platform==std::env::consts::OS).ok_or("Unknown manager or unsupported operating system.")?;
     let dirs=directories(std::env::var_os("PATH"),&descriptor.platform);
     let primary=if manager=="homebrew"{find_executable("brew",&dirs)?}else{descriptor.executables.iter().find_map(|name|find_executable(name,&dirs).ok()).ok_or("Package manager is not installed or not on PATH.")?};
-    let result=query_with_runner(manager,&primary,request,|name,args,empty_exit_one|{
+    let result=query_with_diagnostics(manager,&primary,request,|name,args,empty_exit_one|{
         let exe=find_executable(name,&dirs)?;
-        run(&exe,args,deadline,empty_exit_one,cancel)
+        super::process::run_query(&exe,args,deadline,empty_exit_one,cancel)
     })?;
     if Instant::now()>=deadline{return Err("Package query deadline exceeded.".into());}
     if cancel.is_some_and(|flag|flag.load(std::sync::atomic::Ordering::Acquire)){return Err("Package query cancelled.".into());}
     Ok(result)
 }
+#[cfg(test)]
 fn query_with_runner(manager:&str,primary:&Path,request:ManagerQuery,mut runner:impl FnMut(&str,&[String],bool)->Result<String,String>)->Result<QueryResult,String>{
+    query_with_diagnostics(manager,primary,request,|name,args,empty|runner(name,args,empty).map(|stdout|super::process::QueryOutput{stdout,uncertain:false}))
+}
+fn query_with_diagnostics(manager:&str,primary:&Path,request:ManagerQuery,mut runner:impl FnMut(&str,&[String],bool)->Result<super::process::QueryOutput,String>)->Result<QueryResult,String>{
+    let exact=|output:super::process::QueryOutput|->Result<String,String>{
+        if output.uncertain{return Err("Package manager metadata observation is incomplete.".into());}
+        Ok(output.stdout)
+    };
     let name=primary.file_name().and_then(|v|v.to_str()).ok_or("Invalid manager executable name.")?;
     let major=if manager=="chocolatey" && matches!(&request,ManagerQuery::Installed) {
-        let output=runner(name,&["--version".into()],false)?;
+        let output=exact(runner(name,&["--version".into()],false)?)?;
         output.trim().split('.').next().and_then(|v|v.parse::<u32>().ok())
     }else if manager=="dnf"&&!matches!(&request,ManagerQuery::Version){
-        let output=runner(name,&["--version".into()],false)?;
+        let output=exact(runner(name,&["--version".into()],false)?)?;
         Some(rpm_major(&output).ok_or("Unsupported DNF version.")?)
     }else{None};
     let plans=adapters::plans(manager,primary,&request,major)?;
-    let flatpak_arch=if manager=="flatpak"&&matches!(&request,ManagerQuery::Search{..}){Some(runner(name,&["--default-arch".into()],false)?.trim().to_owned())}else{None};
+    let flatpak_arch=if manager=="flatpak"&&matches!(&request,ManagerQuery::Search{..}){Some(exact(runner(name,&["--default-arch".into()],false)?)?.trim().to_owned())}else{None};
     let mut packages=Vec::new(); let mut version=None; let mut truncated=false;let mut scoop_baseline=Vec::new();let mut aur_baseline=Vec::new();
     for plan in plans {
         let empty_ok=matches!(manager,"pacman"|"aur")&&matches!(&request,ManagerQuery::Installed|ManagerQuery::Updates)||manager=="aur"&&matches!(&request,ManagerQuery::Search{..});
@@ -670,6 +678,10 @@ fn query_with_runner(manager:&str,primary:&Path,request:ManagerQuery,mut runner:
         let output=match runner(plan.executable,&plan.args,empty_ok){
             Ok(output)=>output,Err(_) if matches!(plan.output,Output::RpmOrigin)=>continue,Err(error)=>return Err(error),
         };
+        if matches!(plan.output,Output::RpmOrigin)&&output.uncertain{continue;}
+        if matches!(plan.output,Output::Version)&&output.uncertain{return Err("Package manager version observation is incomplete.".into());}
+        truncated|=output.uncertain;
+        let output=output.stdout;
         if matches!(plan.output,Output::Version) {
             version=output.lines().map(str::trim).find(|line|!line.is_empty()).filter(|line|line.len()<=256&&!line.chars().any(char::is_control)).map(str::to_owned);
             if version.is_none() {return Err("Package manager returned missing or invalid version evidence.".into());}
@@ -691,7 +703,7 @@ fn query_with_runner(manager:&str,primary:&Path,request:ManagerQuery,mut runner:
                 Output::AurBaseline=>{
                     aur_baseline=parse(&output,&plan);
                     if output.lines().filter(|line|!line.trim().is_empty()).count()!=aur_baseline.len(){return Err("Foreign package inventory is incomplete.".into());}
-                    if aur_baseline.is_empty(){return Ok(QueryResult{manager:manager.into(),version:None,packages:vec![],truncated:false});}
+                    if aur_baseline.is_empty(){return Ok(QueryResult{manager:manager.into(),version:None,packages:vec![],truncated});}
                     continue;
                 },
                 Output::AurUpdates=>{
@@ -782,6 +794,30 @@ mod tests {
         let input=format!("{:<24}{:<24}{:<16}{:<16}{}\n{}\n{:<24}{:<24}{:<16}{:<16}{}\nДоступны обновления: 1.", "Имя","ИД","Версия","Доступно","Источник","-".repeat(90),"Редактор","Vendor.Editor","1.2","2.0","winget");
         let (rows,partial)=parse_winget(&input,&Plan{output:Output::WingetUpdates,..plan}).unwrap();
         assert!(!partial);assert_eq!(rows[0].version.as_deref(),Some("2.0"));
+    }
+    #[test] fn successful_diagnostics_and_winget_footer_do_not_prove_absence(){
+        use super::super::process::{diagnostic_uncertain,QueryOutput};
+        let result=query_with_diagnostics("winget",Path::new("winget.exe"),ManagerQuery::Installed,|_,_,_|Ok(QueryOutput{
+            stdout:winget_table(false,"Vendor.App","1.2","winget"),
+            uncertain:diagnostic_uncertain(Path::new("winget.exe"),"Source failed to update")
+        })).unwrap();
+        assert!(result.truncated);assert_eq!(result.packages.len(),2);
+        let apt=query_with_diagnostics("apt",Path::new("apt-get"),ManagerQuery::Updates,|_,_,_|Ok(QueryOutput{
+            stdout:"Listing...".into(),uncertain:diagnostic_uncertain(Path::new("apt"),"\nWARNING: apt does not have a stable CLI interface. Use with caution in scripts.\n")
+        })).unwrap();
+        assert!(!apt.truncated);assert!(apt.packages.is_empty());
+        assert!(diagnostic_uncertain(Path::new("apt"),"WARNING: apt does not have a stable CLI interface. Use with caution in scripts.\nW: Failed to fetch repository"));
+        let plan=Plan{executable:"winget.exe",args:vec![],output:Output::WingetUpdates,source:Some("winget"),scope:Some("user")};
+        let heading=format!("{:<24}{:<24}{:<16}{:<16}{}\n{}\n","Name","Id","Version","Available","Source","-".repeat(90));
+        let row=format!("{:<24}{:<24}{:<16}{:<16}{}\n","Example","Vendor.App","1","2","winget");
+        for (footer,partial) in [("1 upgrade available.",false),("2 upgrades available.",true),("0 upgrades available.",true),("1 upgrade available.\n1 upgrade available.",true)]{
+            let (rows,incomplete)=parse_winget(&format!("{heading}{row}{footer}"),&plan).unwrap();
+            assert_eq!(rows.len(),1);assert_eq!(incomplete,partial);
+        }
+        let (rows,partial)=parse_winget(&format!("{heading}0 upgrades available."),&plan).unwrap();
+        assert!(rows.is_empty()&&!partial);
+        let (rows,partial)=parse_winget(&format!("Repository unavailable\n{heading}{row}1 upgrade available."),&plan).unwrap();
+        assert_eq!(rows.len(),1);assert!(partial);
     }
     #[test] fn runner_preserves_scopes_and_propagates_second_query_error(){
         let mut calls=0;
