@@ -98,3 +98,4 @@ public static class Stub {
     $env:UPDAINIUM_TEST_CAPTURE = $previousCapture
     Remove-Item -LiteralPath $dir -Recurse -Force
 }
+exit 0
