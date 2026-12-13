@@ -365,6 +365,7 @@ jobs:
   integration:
     name: Integration (${{ matrix.suite }})
     needs: [preflight, package]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.package.result == 'success' }}
     runs-on: windows-2022
     timeout-minutes: 25
     defaults:
