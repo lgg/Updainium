@@ -685,6 +685,9 @@ mod tests {
                         Err(err)=>panic!("fixture accept: {err}"),
                     }
                 };
+                // Accepted sockets can inherit the listener's nonblocking mode
+                // on Windows. The fixture uses blocking I/O with bounded timeouts.
+                stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
                 stream.set_write_timeout(Some(Duration::from_secs(4))).unwrap();
                 let mut header=Vec::new();
