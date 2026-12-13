@@ -144,3 +144,44 @@ test("branch retirement rejects moved, unmerged, or PR-owned refs",async()=>{
  assert.deepEqual(await run({pr:[{}]}),{result:"open-pr",deletes:0});
  await assert.rejects(retireRef(async()=>null,"master",expected,master));
 });
+
+test("missing packaged license fallback is pinned to each exact reviewed dependency and byte source",async()=>{
+ const {reviewedNoticesFor}=await import("../scripts/distribution-notices.mjs");
+ const data=JSON.parse(read("scripts/distribution-notices-data.json"));
+ const lock=JSON.parse(read("package-lock.json"));
+ assert.equal(Object.keys(data.packages).length,13);
+ for(const [key,row] of Object.entries(data.packages)){
+  const colon=key.indexOf(":"),at=key.lastIndexOf("@");
+  const kind=key.slice(0,colon),name=key.slice(colon+1,at),version=key.slice(at+1);
+  const review=reviewedNoticesFor(kind,name,version,row.license,row.identity,data);
+  assert.ok(review?.files.length,key);
+  for(const file of review.files){assert.ok(file.bytes.length);assert.match(file.label,/Git blob [a-f0-9]{40}$/);}
+  assert.equal(reviewedNoticesFor(kind,name,version+"-other",row.license,row.identity,data),null);
+  assert.equal(reviewedNoticesFor(kind,name,version,"unreviewed",row.identity,data),null);
+  const changed={...row.identity};changed[Object.keys(changed)[0]]="wrong";
+  assert.equal(reviewedNoticesFor(kind,name,version,row.license,changed,data),null);
+  assert.equal(reviewedNoticesFor(kind,name,version,row.license,{...row.identity,dirty:true},data),null);
+  const tampered=structuredClone(data);tampered.texts[row.sources[0].blob]=Buffer.from("not the reviewed bytes").toString("base64");
+  assert.throws(()=>reviewedNoticesFor(kind,name,version,row.license,row.identity,tampered),/blob changed/);
+  if(kind==="npm"){
+   const entry=lock.packages["node_modules/"+name];assert.equal(entry.version,version);assert.equal(entry.integrity,row.identity.integrity);assert.equal(entry.license,row.license);
+  }else{
+   assert.match(row.identity.revision,/^[a-f0-9]{40}$/);
+   assert.equal(row.identity.source,"registry+https://github.com/rust-lang/crates.io-index");
+  }
+ }
+ assert.equal(reviewedNoticesFor("npm","unknown","1.0.0","MIT",{integrity:"anything"},data),null);
+});
+test("reviewed distribution notice inputs do not invalidate application or native test evidence",async()=>{
+ const {inputIncludes,fingerprint}=await import("../scripts/ci-evidence.mjs");
+ const base=[{path:"package.json",type:"blob",mode:"100644",sha:"a".repeat(40)}];
+ for(const path of ["scripts/distribution-notices.mjs","scripts/distribution-notices-data.json"]){
+  const next=[...base,{path,type:"blob",mode:"100644",sha:"b".repeat(40)}];
+  for(const stage of ["app","native","security","site"]){
+   assert.equal(inputIncludes(stage,path),false);assert.equal(fingerprint(base,stage),fingerprint(next,stage));
+  }
+  for(const stage of ["contracts","build","package","portable","cli","ghost","reclaim"]){
+   assert.equal(inputIncludes(stage,path),true);assert.notEqual(fingerprint(base,stage),fingerprint(next,stage));
+  }
+ }
+});
