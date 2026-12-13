@@ -1,4 +1,4 @@
-name: Verify, merge and publish Windows portable
+name: Promote verified Windows portable
 
 on:
   push:
@@ -12,34 +12,28 @@ concurrency:
   group: updainium-windows-release
   cancel-in-progress: false
 
-env:
-  RELEASE_CHANNEL: stable
-  VITE_RELEASE_CHANNEL: stable
-
 jobs:
-  preflight:
-    name: Authorize exact stable candidate
+  publish:
+    name: Promote existing verified ZIP without rebuilding
+    if: ${{ github.repository == 'lgg/Updainium' && github.actor == github.repository_owner && contains(github.event.head_commit.message, '[verify windows release]') }}
     runs-on: windows-2022
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
-      contents: read
-      pull-requests: read
-    if: ${{ github.repository == 'lgg/Updainium' && contains(github.event.head_commit.message, '[verify windows release]') }}
-    outputs:
-      tree: ${{ steps.identity.outputs.tree }}
-      version: ${{ steps.identity.outputs.version }}
+      contents: write
+      pull-requests: write
+      actions: read
     defaults:
       run:
         shell: powershell
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
-      - name: Validate isolated exact release request
+      - name: Validate isolated release authorization
         env:
           REQUEST_PARENT: ${{ github.event.before }}
         run: |
@@ -50,343 +44,14 @@ jobs:
           $paths = @(git diff --name-only HEAD^ HEAD)
           if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 1 -or $paths[0] -cne '.github/release-request.json' -or
               $request.schema -ne 4 -or $request.profile -cne 'windows-portable' -or
-              $request.sourceSha -cnotmatch '^[0-9a-f]{40}$' -or $request.baseSha -cnotmatch '^[0-9a-f]{40}$' -or
-              $request.sourceSha -cne $parent -or $parent -cne $env:REQUEST_PARENT) {
-            throw 'Release request must be an isolated commit authorizing the exact preceding candidate.'
+              $request.sourceSha -cnotmatch '^[0-9a-f]{40}$' -or $request.sourceSha -cne $parent -or $parent -cne $env:REQUEST_PARENT) {
+            throw 'Release request must be an isolated authorization commit.'
           }
-      - name: Verify ready PR, base, stable version and release availability
+      - name: Locate and download existing verified artifact
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node.exe scripts/publish-windows-release.mjs --preflight
-      - name: Emit exact tree and version
-        id: identity
-        run: node.exe scripts/release-artifacts.mjs preflight-output
-
-  frontend:
-    name: Frontend typecheck and tests
-    needs: preflight
-    runs-on: windows-2022
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: powershell
-    env:
-      EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm.cmd ci
-      - name: Typecheck frontend
-        id: typecheck
-        run: |
-          $log = Join-Path $env:RUNNER_TEMP 'updainium-typecheck.txt'
-          $ErrorActionPreference = 'Continue'
-          npm.cmd run check -- --fail-on-warnings 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
-          $code = $LASTEXITCODE
-          if ($null -eq $code) { throw 'Frontend typecheck returned no exit code.' }
-          exit $code
-      - name: Retain typecheck failure diagnostics
-        if: ${{ !cancelled() && steps.typecheck.outcome == 'failure' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: updainium-frontend-typecheck-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/updainium-typecheck.txt
-          if-no-files-found: warn
-          retention-days: 7
-      - name: Run JavaScript tests once with coverage
-        shell: pwsh
-        run: |
-          npm.cmd run test:coverage 2>&1 | Tee-Object -FilePath js-coverage.txt
-          exit $LASTEXITCODE
-      - name: Retain JavaScript coverage evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: js-coverage
-          path: js-coverage.txt
-          if-no-files-found: warn
-      - run: node.exe scripts/release-artifacts.mjs checkout
-
-  native:
-    name: Native Windows tests and safety probes
-    needs: preflight
-    runs-on: windows-2022
-    timeout-minutes: 50
-    defaults:
-      run:
-        shell: powershell
-    env:
-      EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-          cache: npm
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable action implementation
-        with:
-          toolchain: stable
-          targets: x86_64-pc-windows-msvc
-          components: llvm-tools-preview
-      - name: Report resolved toolchain identity
-        run: |
-          rustc -Vv
-          cargo -V
-          node.exe --version
-          npm.cmd --version
-      - name: Check provisioned Windows toolchain
-        run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
-      - run: ./tests/portable-windows.ps1 -TransportOnly
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            src-tauri/target/
-          key: windows-2022-debug-rust-coverage-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            windows-2022-debug-rust-coverage-
-      - run: npm.cmd ci
-      - name: Execute native tests once with coverage
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $false
-          $evidence = Join-Path $env:RUNNER_TEMP 'updainium-native-coverage'
-          New-Item -ItemType Directory -Path $evidence -ErrorAction Stop | Out-Null
-          $env:RUSTFLAGS = '-C instrument-coverage'
-          $env:LLVM_PROFILE_FILE = Join-Path $evidence '%p-%m.profraw'
-          cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --message-format=json 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $evidence 'cargo-test.jsonl')
-          $testExit = $LASTEXITCODE
-          if ($null -eq $testExit -or $testExit -ne 0) { throw "Native test execution failed: $testExit" }
-          ./scripts/native-coverage.ps1 -Evidence $evidence
-      - name: Retain native coverage and test evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: native-coverage
-          path: |
-            ${{ runner.temp }}/updainium-native-coverage/cargo-test.jsonl
-            ${{ runner.temp }}/updainium-native-coverage/native-coverage.txt
-            ${{ runner.temp }}/updainium-native-coverage/native-coverage.lcov
-          if-no-files-found: warn
-      - run: node.exe scripts/release-artifacts.mjs checkout
-
-  build:
-    name: Compile once and retain exact binaries
-    needs: [preflight, frontend, native]
-    runs-on: windows-2022
-    timeout-minutes: 75
-    outputs:
-      artifact_name: ${{ steps.stage.outputs.artifact_name }}
-      tree: ${{ steps.stage.outputs.tree }}
-      gui_sha256: ${{ steps.stage.outputs.gui_sha256 }}
-      cli_sha256: ${{ steps.stage.outputs.cli_sha256 }}
-    defaults:
-      run:
-        shell: powershell
-    env:
-      EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
-    steps:
-      - name: Set runner-local artifact paths
-        shell: powershell
-        run: |
-          [IO.File]::AppendAllText($env:GITHUB_ENV, "RAW_DIR=${{ runner.temp }}/updainium-raw-${{ github.run_id }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-          cache: npm
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable action implementation
-        with:
-          toolchain: stable
-          targets: x86_64-pc-windows-msvc
-      - name: Report resolved toolchain identity
-        run: |
-          rustc -Vv
-          cargo -V
-          node.exe --version
-          npm.cmd --version
-      - name: Check provisioned Windows toolchain
-        run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            src-tauri/target/
-          key: windows-2022-release-rust-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            windows-2022-release-rust-
-      - run: npm.cmd ci
-      - run: node.exe scripts/release-artifacts.mjs checkout
-      - name: Compile Windows x64 only
-        run: ./scripts/package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -BuildOnly
-      - name: Stage immutable binaries and independent digests
-        id: stage
-        run: node.exe scripts/release-artifacts.mjs stage-raw "src-tauri/target/x86_64-pc-windows-msvc/release" "$env:RAW_DIR"
-      - name: Preserve compiled binaries before packaging
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ${{ steps.stage.outputs.artifact_name }}
-          path: ${{ env.RAW_DIR }}
-          if-no-files-found: error
-          retention-days: 14
-
-  package:
-    name: Package and retain verified portable ZIP
-    needs: [preflight, build]
-    runs-on: windows-2022
-    timeout-minutes: 15
-    outputs:
-      artifact_name: ${{ steps.seal.outputs.artifact_name }}
-      tree: ${{ steps.seal.outputs.tree }}
-      zip_sha256: ${{ steps.seal.outputs.zip_sha256 }}
-      checksums_sha256: ${{ steps.seal.outputs.checksums_sha256 }}
-    defaults:
-      run:
-        shell: powershell
-    env:
-      EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
-      BUILD_TREE: ${{ needs.build.outputs.tree }}
-      GUI_SHA256: ${{ needs.build.outputs.gui_sha256 }}
-      CLI_SHA256: ${{ needs.build.outputs.cli_sha256 }}
-    steps:
-      - name: Set runner-local artifact paths
-        shell: powershell
-        run: |
-          [IO.File]::AppendAllText($env:GITHUB_ENV, "RAW_DIR=${{ runner.temp }}/updainium-raw-${{ github.run_id }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
-          [IO.File]::AppendAllText($env:GITHUB_ENV, "PACKAGE_DIR=${{ runner.temp }}/updainium-package-${{ github.run_id }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ${{ needs.build.outputs.artifact_name }}
-          path: ${{ env.RAW_DIR }}
-      - name: Verify compiled binary provenance
-        run: |
-          if ($env:BUILD_TREE -cne $env:EXPECTED_TREE) { throw 'Build tree mismatch.' }
-          node.exe scripts/release-artifacts.mjs check-raw "$env:RAW_DIR"
-      - name: Package verified binaries without compilation
-        run: ./scripts/package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -BinaryDirectory "$env:RAW_DIR" -OutputDirectory "$env:PACKAGE_DIR" -ExpectedGuiSha256 "$env:GUI_SHA256" -ExpectedCliSha256 "$env:CLI_SHA256"
-      - name: Seal ZIP and independent checksum
-        id: seal
-        run: node.exe scripts/release-artifacts.mjs seal-package "$env:PACKAGE_DIR"
-      - name: Preserve ZIP before integration tests
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ${{ steps.seal.outputs.artifact_name }}
-          path: ${{ env.PACKAGE_DIR }}
-          if-no-files-found: error
-          retention-days: 14
-
-  integration:
-    name: Integration (${{ matrix.suite }})
-    needs: [preflight, package]
-    runs-on: windows-2022
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: powershell
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [portable, cli, ghost, reclaim]
-    env:
-      EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
-      VERIFIED_TREE: ${{ needs.package.outputs.tree }}
-      VERIFIED_ZIP_SHA256: ${{ needs.package.outputs.zip_sha256 }}
-      VERIFIED_CHECKSUMS_SHA256: ${{ needs.package.outputs.checksums_sha256 }}
-      VERSION: ${{ needs.preflight.outputs.version }}
-      SUITE: ${{ matrix.suite }}
-    steps:
-      - name: Set runner-local artifact paths
-        shell: powershell
-        run: |
-          [IO.File]::AppendAllText($env:GITHUB_ENV, "PACKAGE_DIR=${{ runner.temp }}/updainium-integration-${{ matrix.suite }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ${{ needs.package.outputs.artifact_name }}
-          path: ${{ env.PACKAGE_DIR }}
-      - name: Verify and test exact downloadable ZIP
-        run: |
-          $ErrorActionPreference = 'Stop'
-          node.exe scripts/release-artifacts.mjs check-package "$env:PACKAGE_DIR"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $zip = Join-Path $env:PACKAGE_DIR "Updainium_x64_portable.zip"
-          $extracted = Join-Path $env:RUNNER_TEMP ("updainium-extracted-" + $env:SUITE + "-" + $env:GITHUB_RUN_ATTEMPT)
-          if (Test-Path -LiteralPath $extracted) { throw 'Extraction path already exists.' }
-          Expand-Archive -LiteralPath $zip -DestinationPath $extracted
-          try {
-            $gui = Join-Path $extracted 'updainium.exe'
-            $cli = Join-Path $extracted 'updainium-cli.exe'
-            switch ($env:SUITE) {
-              'portable' { & ./tests/portable-windows.ps1 -ExtractorPath $gui }
-              'cli' { & ./tests/external-cli-windows.ps1 -CliPath $cli }
-              'ghost' { & ./tests/ghost-zip-integration.ps1 -ExtractorPath $gui }
-              'reclaim' { & ./tests/portable-windows.ps1 -ReclaimOnly }
-              default { throw 'Unexpected integration suite.' }
-            }
-            if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Integration suite failed: $env:SUITE" }
-          } finally {
-            Remove-Item -LiteralPath $extracted -Recurse -Force
-          }
-          node.exe scripts/release-artifacts.mjs check-package "$env:PACKAGE_DIR"
-
-  publish:
-    name: Merge exact verified tree and publish stable release
-    needs: [preflight, package, integration]
-    runs-on: windows-2022
-    timeout-minutes: 15
-    permissions:
-      contents: write
-      pull-requests: write
-    defaults:
-      run:
-        shell: powershell
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-      - name: Download the verified package
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ${{ needs.package.outputs.artifact_name }}
-          path: ${{ runner.temp }}/updainium-publish-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Merge verified source and publish without rebuilding
+        run: node.exe scripts/reuse-windows-run.mjs download "$env:RUNNER_TEMP/updainium-promotion"
+      - name: Merge equivalent application inputs and publish unchanged ZIP
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
-          VERIFIED_TREE: ${{ needs.package.outputs.tree }}
-          VERIFIED_ZIP_SHA256: ${{ needs.package.outputs.zip_sha256 }}
-          VERIFIED_CHECKSUMS_SHA256: ${{ needs.package.outputs.checksums_sha256 }}
-          PACKAGE_DIR: ${{ runner.temp }}/updainium-publish-${{ github.run_id }}-${{ github.run_attempt }}
-        run: |
-          node.exe scripts/release-artifacts.mjs check-package "$env:PACKAGE_DIR"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node.exe scripts/publish-windows-release.mjs "$env:PACKAGE_DIR"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: node.exe scripts/publish-windows-release.mjs "$env:RUNNER_TEMP/updainium-promotion"

@@ -2,7 +2,8 @@ import { readFile, readdir, lstat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import {cargoPackageVersion,validateRequest,inspectCandidate,mergeVerified,verifyMerged,validateArtifactProof,verifyCheckout,root} from "./release-gate.mjs";
+import {cargoPackageVersion,validateRequest,validateArtifactProof,verifyCheckout,root} from "./release-gate.mjs";
+import {inspectPromotion,mergePromoted,verifyPromotedMerge,requireEquivalent} from "./promotion-gate.mjs";
 import {execFileSync} from "node:child_process";
 
 const repo = process.env.GITHUB_REPOSITORY;
@@ -23,7 +24,10 @@ for(const manifest of [cargo,cargoLock])assert.equal(cargoPackageVersion(manifes
 validateRequest(request,version);
 assert.equal(process.env.GITHUB_REF,"refs/heads/"+request.branch);
 const git=(...args)=>execFileSync("git",args,{encoding:"utf8"}).trim();
-const localTree=verifyCheckout(git,sha);
+verifyCheckout(git,sha);
+const digest=process.env.VERIFIED_INPUT_DIGEST;
+assert.match(process.env.VERIFIED_RUN_ID??"",/^[1-9]\d*$/,"Missing trusted verification run");
+requireEquivalent(sha,digest);
 const zip = "Updainium_x64_portable.zip";
 async function api(path, { method = "GET", json, bytes, optional = false, upload = false } = {}) {
   const host = upload ? "https://uploads.github.com" : "https://api.github.com";
@@ -58,24 +62,6 @@ async function verifyTag(allowMissing,mergeSha){
  else assert.ok(allowMissing,"Release tag missing");
  return ref;
 }
-const preflight=process.argv[2]==="--preflight";
-if(preflight){
- const current=await inspectCandidate(api,request,sha,localTree,{allowMerged:true});
- const existing=await releasesForTag();
- assert.ok(existing.length<=1,"Ambiguous release");
- if(current.merged){
-  if(existing[0]){
-   assert.equal(existing[0].target_commitish,current.merged,"Existing release has another target");
-   assert.equal(existing[0].draft,true,"Release already public; verify read-only instead of rebuilding");
-  }
-  await verifyTag(true,current.merged);
- }else{
-  assert.equal(existing.length,0,"Release already exists before merge");
-  assert.equal(await api(tagPath,{optional:true}),null,"Tag already exists before merge");
- }
- console.log("Verified release request identity and base; no mutations performed.");
- process.exit(0);
-}
 const dir = process.argv[2];
 assert.ok(dir, "Missing candidate directory");
 assert.deepEqual((await readdir(dir)).sort(), [zip, "SHA256SUMS"].sort());
@@ -91,13 +77,12 @@ for (const name of fileNames) {
 assert.equal(files.get("SHA256SUMS").bytes.toString("utf8").trim(), `${files.get(zip).digest}  ${zip}`);
 
 validateArtifactProof(files,zip,process.env);
-assert.equal(localTree,process.env.VERIFIED_TREE);
-const candidate=await inspectCandidate(api,request,sha,localTree,{allowMerged:true});
+const candidate=await inspectPromotion(api,request,sha,digest);
 if(!candidate.merged){
  assert.equal((await releasesForTag()).length,0,"Refusing to merge over an existing release");
  assert.equal(await api(tagPath,{optional:true}),null,"Refusing to merge over an existing tag");
 }
-const mergeSha=await mergeVerified(api,request,sha,localTree);
+const mergeSha=await mergePromoted(api,request,sha,digest);
 await verifyTag(true,mergeSha);
 const existing = await releasesForTag();
 assert.ok(existing.length <= 1, "Ambiguous releases");
@@ -108,7 +93,7 @@ if (release) {
 } else {
   release = await api(root + "/releases", { method:"POST", json:{
     tag_name:tag, target_commitish:mergeSha, name:`Updainium ${version} — Windows x64 Portable`,
-    body:`Windows x64 portable ZIP (GUI + CLI). Extract into a separate directory and keep the updainium.portable marker beside both executables. Verify SHA256SUMS before running. Windows binaries are not Authenticode-signed. Published from the verified merged tree of PR #${request.pr}; see the release documentation and changelog.`,
+    body:`Windows x64 portable ZIP (GUI + CLI). Extract into a separate directory and keep the updainium.portable marker beside both executables. Verify SHA256SUMS before running. Windows binaries are not Authenticode-signed. Published from the retained verified ZIP of run ${process.env.VERIFIED_RUN_ID}; equivalent application inputs merged via PR #${request.pr}; see the release documentation and changelog.`,
     draft:true, prerelease:false
   }});
 }
@@ -130,7 +115,7 @@ if(release.draft===false){
  assert.deepEqual(uploaded.map(a=>a.name).sort(),[...fileNames].sort());
  uploaded.forEach(row=>verifyAsset(row,true));
  await verifyTag(false,mergeSha);
- await verifyMerged(api,sha,localTree,request.baseSha,mergeSha,request);
+ await verifyPromotedMerge(api,request,mergeSha,digest);
  assert.equal((await api(root+"/releases/latest")).id,release.id,"Existing release is not the latest public stable release");
  console.log("Existing public release verified without mutation: "+release.html_url);
  process.exit(0);
@@ -145,12 +130,12 @@ for (const name of fileNames) {
 const uploaded = await assets();
 assert.deepEqual(uploaded.map(a=>a.name).sort(), fileNames.sort());
 uploaded.forEach(row=>verifyAsset(row));
-await verifyMerged(api,sha,localTree,request.baseSha,mergeSha,request);
+await verifyPromotedMerge(api,request,mergeSha,digest);
 if (!(await verifyTag(true,mergeSha))) {
   await api(root + "/git/refs", { method:"POST", json:{ref:"refs/tags/"+tag,sha:mergeSha} });
 }
 await verifyTag(false,mergeSha);
-await verifyMerged(api,sha,localTree,request.baseSha,mergeSha,request);
+await verifyPromotedMerge(api,request,mergeSha,digest);
 const published = await api(root + `/releases/${release.id}`, { method:"PATCH", json:{draft:false, prerelease:false, make_latest:"true"} });
 assert.equal(published.draft, false);
 assert.equal(published.prerelease, false);

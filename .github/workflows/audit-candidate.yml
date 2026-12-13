@@ -5,6 +5,7 @@ on:
     paths: [.github/audit-ci-request.json]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: updainium-audit-verification
   cancel-in-progress: false
@@ -20,13 +21,14 @@ jobs:
     outputs:
       tree: ${{ steps.identity.outputs.tree }}
       version: ${{ steps.identity.outputs.version }}
+      reuse: ${{ steps.reuse.outputs.reuse }}
     defaults:
       run:
         shell: powershell
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -56,10 +58,16 @@ jobs:
       - name: Emit exact tree and version
         id: identity
         run: node.exe scripts/release-artifacts.mjs preflight-output
+      - name: Check existing verified Windows inputs
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node.exe scripts/reuse-windows-run.mjs probe
 
   frontend:
     name: Frontend typecheck and tests
     needs: preflight
+    if: needs.preflight.outputs.reuse != 'true'
     runs-on: windows-2022
     timeout-minutes: 15
     defaults:
@@ -117,6 +125,7 @@ jobs:
   native:
     name: Native Windows tests and safety probes
     needs: preflight
+    if: needs.preflight.outputs.reuse != 'true'
     runs-on: windows-2022
     timeout-minutes: 50
     defaults:
@@ -186,6 +195,7 @@ jobs:
   build:
     name: Compile once and retain exact binaries
     needs: [preflight, frontend, native]
+    if: needs.preflight.outputs.reuse != 'true'
     runs-on: windows-2022
     timeout-minutes: 75
     outputs:
@@ -250,6 +260,7 @@ jobs:
   package:
     name: Package and retain verified portable ZIP
     needs: [preflight, build]
+    if: needs.preflight.outputs.reuse != 'true'
     runs-on: windows-2022
     timeout-minutes: 15
     outputs:
@@ -301,6 +312,7 @@ jobs:
   integration:
     name: Integration (${{ matrix.suite }})
     needs: [preflight, package]
+    if: needs.preflight.outputs.reuse != 'true'
     runs-on: windows-2022
     timeout-minutes: 25
     defaults:

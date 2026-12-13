@@ -11,3 +11,7 @@ Run 49047313540 at the earlier request commit: 787/787 JavaScript tests passed. 
 ## Choosing the final gate
 
 Use this verification-only path if the owner authorizes a Windows integration run without merging or publishing. It accepts a draft PR and produces the verified portable artifact and coverage. If publication is already authorized, use the combined release pipeline in RELEASE.md instead; do not run both workflows automatically. Verification-only evidence does not authorize publication and the publisher must not consume unbound artifacts from another tree or workflow. No request commit is created as part of ordinary code preparation.
+
+## Content-based reuse supersedes whole-tree cross-run gates
+
+The verification-only preflight now checks retained successful audit runs by actual application inputs. A metadata-only request skips all expensive jobs when the verified ZIP remains available. The separate release-request workflow is promotion-only and cannot compile or rerun application tests. See RELEASE.md. Exact checkout checks remain only within one running verification job's own immutable source, never as a requirement to rebuild after a merge or metadata change.
