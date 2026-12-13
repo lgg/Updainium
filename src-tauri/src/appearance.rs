@@ -33,13 +33,16 @@ pub(crate) fn name_valid(name:&str)->bool{
 }
 pub(crate) fn css_valid(css:&str)->bool{
     if css.len()>CSS_LIMIT||css.chars().any(|c|c=='\\'||(c.is_control()&&!matches!(c,'\n'|'\r'|'\t'))){return false;}
+    // The raw CSS (including comments) is retained in portable backups.
+    static CREDENTIAL_MARKERS:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
+    if CREDENTIAL_MARKERS.get_or_init(||regex::Regex::new(r"(?i)(?:gh[pousr]_|github_pat_|Bearer\s|(?:^|[^A-Za-z0-9_-])(?:token|secret|password)\s*[:=])").expect("constant CSS credential marker pattern")).is_match(css){return false;}
     let mut compact=String::new();let mut rest=css;
     while let Some((before,after))=rest.split_once("/*"){
         compact.extend(before.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase));
         let Some((_,tail))=after.split_once("*/")else{return false;};rest=tail;
     }
     compact.extend(rest.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase));
-    !["@","url(","image(","image-set(","src(","paint(","expression(","behavior:","-moz-binding","http:","https:","file:","data:","//"].iter().any(|needle|compact.contains(*needle))
+    !["@","url(","image(","image-set(","cross-fade(","element(","src(","paint(","expression(","behavior:","-moz-binding","http:","https:","file:","data:","//"].iter().any(|needle|compact.contains(*needle))
 }
 fn key_valid(command:&str,binding:&str)->bool{
     if command.is_empty()||command.len()>128||!command.as_bytes()[0].is_ascii_alphanumeric()||!command.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))||matches!(command,"__proto__"|"constructor"|"prototype"){return false;}
@@ -311,6 +314,8 @@ mod tests{
     #[test]fn rejects_external_css_and_path_traversal(){
         for value in ["@import 'https://x';","body{background:u/**/rl(x)}","a{background:u\\72l(x)}","a{background:image-set('https://x' 1x)}"]{assert!(!css_valid(value));}
         assert!(css_valid("/* local */ :root{--accent:#abc;}"));
+        for value in ["a{background:cross-fade('relative.png',red,50%)}","a{background:-webkit-cross-fade('relative.png',red,50%)}","a{background:element(#local)}","/* ghp_synthetic */ :root{--accent:red}","/* github_pat_synthetic */","/* Bearer synthetic */","/* password = synthetic */","/* token: synthetic */"]{assert!(!css_valid(value),"{value}");}
+        assert!(css_valid(":root{--color-token:#abc;}"));
         for value in ["../a.css","CON.css","CON .css","COM1 .css","LPT9 extra.css","x/other.css","a..b.css"]{assert!(!name_valid(value));}
     }
     #[test]fn restore_rejects_case_collisions_and_preserves_a_concurrent_local_edit(){

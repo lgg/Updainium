@@ -11,3 +11,11 @@ test("portable locale has the same bounded shape as native restore",()=>{
  for(const locale of ["en","pt-BR","zh_Hans_CN"])assert.equal(normalizeAppearance({themes:{},locale}).locale,locale);
  for(const locale of ["EN","en-x","en-123456789","en-US-extra-more","../en","en\n"])assert.throws(()=>normalizeAppearance({themes:{},locale}));
 });
+
+test("portable CSS retains legacy image and credential restrictions, including raw comments",()=>{
+ for(const css of ["a{background:cross-fade('relative.png',red,50%)}","a{background:-webkit-cross-fade('relative.png',red,50%)}","a{background:element(#local)}","/* ghp_synthetic */ :root{--accent:red}","/* github_pat_synthetic */","/* Bearer synthetic */","/* password = synthetic */","/* token: synthetic */"]){
+  assert.equal(safeCss(css),false,css);
+  assert.throws(()=>normalizeAppearance({themes:{},customCss:css}));
+ }
+ assert.equal(safeCss(":root{--color-token:#abc;}"),true);
+});

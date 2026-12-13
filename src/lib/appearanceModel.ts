@@ -5,8 +5,10 @@ export const themeName=(name:unknown):name is string=>typeof name==="string"&&/^
 const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
 export function safeCss(css:string):boolean{
   if(bytes(css)>128*1024||/[\\\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(css))return false;
+  // Backups preserve the raw CSS, including comments; do not export recognizable credential markers.
+  if(/(?:gh[pousr]_|github_pat_|Bearer\s|(?:^|[^A-Za-z0-9_-])(?:token|secret|password)\s*[:=])/i.test(css))return false;
   const compact=css.replace(/\/\*[\s\S]*?\*\//g,"").replace(/\s/g,"").toLowerCase();
-  return !/\/\*|@|url\(|image\(|image-set\(|src\(|paint\(|expression\(|behavior:|-moz-binding|https?:|file:|data:|\/\//.test(compact);
+  return !/\/\*|@|url\(|image\(|image-set\(|cross-fade\(|element\(|src\(|paint\(|expression\(|behavior:|-moz-binding|https?:|file:|data:|\/\//.test(compact);
 }
 export function normalizeAppearance(value:unknown):PortableAppearance{
   if(!record(value)||!record(value.themes))throw new Error("Invalid portable appearance.");
