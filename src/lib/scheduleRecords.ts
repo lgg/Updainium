@@ -13,6 +13,14 @@ export function notificationOfferIdentity(source:TrackedSource):string|undefined
   return validVersionIdentity(identity)?identity:undefined;
 }
 import type {TrackedSource,ExternalStatus} from "./catalog.ts";
+/** Old native records contain only a display version. We cannot infer which
+ * revision was delivered. Suppress that one ambiguous offer by binding the
+ * legacy record to the first freshly observed exact revision, without sending
+ * a notification. Subsequent revision changes remain independently eligible. */
+export function legacyNotificationMatch(source:TrackedSource,previous:unknown):boolean{
+  return source.nativeTargetRevision!==undefined&&notificationOfferIdentity(source)!==undefined&&
+    validVersionIdentity(previous)&&previous===(source.releaseTag===undefined?source.version:source.releaseTag);
+}
 
 /** Merge observations into the latest catalog transaction. A removed or rebound
  * source must not inherit the previous binding's attempt or notification. */
@@ -109,6 +117,11 @@ export function claimUpdateNotifications(
 ):{checks:Record<string,unknown>;claimed:TrackedSource[]}{
   const checks=notificationRecords(input),prior=notificationRecords(checks.notified);
   const intents=new Map<string,string>(),claimed:TrackedSource[]=[];
+  const notified=new Map<string,string>();
+  for(const row of current){
+    const value=Object.hasOwn(prior,row.id)?prior[row.id]:undefined;
+    if(validSourceId(row.id)&&validVersionIdentity(value))notified.set(row.id,value);
+  }
   for(const row of current){
     const value=updateNotificationIntent(checks,row.id);
     if(value!==undefined)intents.set(row.id,value);
@@ -117,11 +130,12 @@ export function claimUpdateNotifications(
     const matches=current.filter(row=>row.id===offer.id);
     if(matches.length!==1||!validSourceId(offer.id))continue;
     const row=matches[0],value=notificationOfferIdentity(row);
-    if(value===undefined||intents.has(row.id)||Object.hasOwn(prior,row.id)&&prior[row.id]===value||
+    if(value===undefined||intents.has(row.id)||notified.get(row.id)===value||
       !sameNotificationOffer(offer,row)||!eligible(row))continue;
+    if(legacyNotificationMatch(row,notified.get(row.id))){notified.set(row.id,value);continue;}
     intents.set(row.id,value);claimed.push(row);
   }
-  return {checks:{...checks,notificationIntents:Object.fromEntries(intents)},claimed};
+  return {checks:{...checks,notified:Object.fromEntries(notified),notificationIntents:Object.fromEntries(intents)},claimed};
 }
 /** Acknowledge only the exact persisted intent. Records non-replay, not
  * OS display. Rebinding/removal invalidates the device-local intent. */

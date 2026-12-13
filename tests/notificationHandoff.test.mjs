@@ -30,3 +30,13 @@ test("shared handoff never sends after failed commit or acknowledges failed disp
   await assert.rejects(handoffNotification(async()=>"claim",async()=>{sends++;return "sent";},async()=>{acks++;throw Error("ack failed");}));
   assert.equal(sends,2);assert.equal(acks,1);
 });
+
+test("legacy native notification migrates without replay, later exact revision remains eligible",()=>{
+  const native={...source,releaseTag:undefined,packageIdentity:{manager:"snap",id:"example",source:"snap",scope:"system"},nativeInstalledRevision:"10",nativeTargetRevision:"11"};
+  const legacy={notified:{"app-1":"2.0.0"}};
+  const migrated=claimUpdateNotifications(legacy,[native],[native],()=>true);
+  assert.equal(migrated.claimed.length,0);
+  assert.equal(migrated.checks.notified["app-1"],JSON.stringify(["2.0.0","11"]));
+  const later={...native,nativeTargetRevision:"12"};
+  assert.equal(claimUpdateNotifications(migrated.checks,[later],[later],()=>true).claimed.length,1);
+});

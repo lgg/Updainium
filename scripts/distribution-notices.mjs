@@ -1,6 +1,6 @@
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {readFileSync,readdirSync,statSync,existsSync,writeFileSync} from "node:fs";
+import {readFileSync,readdirSync,lstatSync,existsSync,writeFileSync} from "node:fs";
 import {resolve,dirname,join} from "node:path";
 const [output,target,repository,fxSource]=process.argv.slice(2);
 if(!output||!["x86_64-pc-windows-msvc","aarch64-pc-windows-msvc"].includes(target)||!/^[-\w.]+\/[-\w.]+$/.test(repository??"")||!fxSource)throw Error("Invalid distribution notice arguments");
@@ -13,7 +13,7 @@ const chunks=["UPDAINIUM-RELEASE-NOTICES-V1","Corresponding source: https://gith
 const seen=new Set(),missing=[];
 let total=0;
 function add(path,label){
- const stat=statSync(path);if(!stat.isFile()||stat.size>2*1024*1024)throw Error("Invalid notice file: "+path);
+ const stat=lstatSync(path);if(!stat.isFile()||stat.size>2*1024*1024)throw Error("Invalid notice file: "+path);
  const bytes=readFileSync(path),digest=hash(bytes);
  if(seen.has(digest)){chunks.push(label+" — text SHA-256 "+digest+" (included previously)");return;}
  seen.add(digest);total+=bytes.length;if(total>32*1024*1024)throw Error("Notice bundle exceeds limit");
@@ -22,7 +22,7 @@ function add(path,label){
 function noticeFiles(root){
  const names=readdirSync(root,{withFileTypes:true}),files=[];
  for(const item of names){
-  if(item.isFile()&&/^(?:licen[cs]e|copying|copyright|notice|authors|ofl)(?:$|[._-])/i.test(item.name))files.push(join(root,item.name));
+  if(item.isFile()&&/^(?:licen[cs]e|copying|copyright|notice|authors|ofl|unlicense)(?:$|[._-])/i.test(item.name))files.push(join(root,item.name));
   if(item.isDirectory()&&/^licen[cs]es$/i.test(item.name))for(const child of readdirSync(join(root,item.name),{withFileTypes:true}))if(child.isFile())files.push(join(root,item.name,child.name));
  }
  return files.sort();

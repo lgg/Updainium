@@ -4,6 +4,7 @@ version = "2.0.4"
 description = "Get desktop app updates straight from the source"
 authors = ["livrasand"]
 edition = "2021"
+license = "GPL-3.0-only"
 default-run = "updainium"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
