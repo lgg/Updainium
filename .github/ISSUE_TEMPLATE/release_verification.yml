@@ -1,27 +1,38 @@
 name: 🔬 Release verification
-description: Issue where the manual Verify cycle (build, screenshots and authorization) is recorded before publishing a new release.
-title: "Release verification: v1.0.0"
+description: Record exact candidate evidence and publication authorization.
+title: "Release verification: vX.Y.Z"
 labels:
   - testing
 body:
   - type: markdown
     attributes:
       value: |
-        A maintainer runs the **Verify** workflow on this issue: it builds the
-        app for macOS, Linux and Windows, launches it on each of them and takes
-        a screenshot as evidence. When **all three platforms pass**, this issue
-        gets the **verified** label, which is the authorization needed before
-        the release is published.
-
+        Follow RELEASE.md and AGENTS.md. The approved release target is Windows
+        x64 Portable ZIP plus SHA256SUMS. Run audit-candidate only for missing
+        or changed input stages. Publication must reuse verified artifacts;
+        it must not compile or test again. Other-platform development tests
+        and manual acceptance remain separate from this publication scope.
+  - type: input
+    id: candidate
+    attributes:
+      label: Exact candidate commit and tag
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Producer run, compatible stage evidence and artifact SHA-256
+      description: Link actual successful evidence; distinguish pending or failed checks.
+    validations:
+      required: true
   - type: checkboxes
     id: verification
     attributes:
-      label: Verification checklist
-      description: All checks must pass before authorizing the release.
+      label: Publication gate
       options:
-        - label: Successful build on macOS, Linux, and Windows
+        - label: All required changed-input stages have successful compatible evidence.
           required: false
-        - label: App launches without errors on all three platforms
+        - label: Exact Windows portable artifact and checksum verified.
           required: false
-        - label: Evidence screenshots captured for all three platforms
+        - label: Release authorization explicitly binds the candidate and artifact.
           required: false
