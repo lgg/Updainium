@@ -64,6 +64,32 @@ impl SingleRequestRegistry{
         Ok(true)
     }
 }
+/// A separate read-only blocking-worker lane. Admission is non-queuing and
+/// the owned permit stays with the actual worker, not with the IPC waiter.
+pub(crate) struct BlockingWorkerBudget{
+    slots:Arc<tokio::sync::Semaphore>,
+}
+impl BlockingWorkerBudget{
+    pub(crate) fn new(capacity:usize)->Self{Self{slots:Arc::new(tokio::sync::Semaphore::new(capacity))}}
+    fn admit(&self)->Result<tokio::sync::OwnedSemaphorePermit,String>{
+        self.slots.clone().try_acquire_owned().map_err(|_|"Native observation workers are busy; retry after they settle.".into())
+    }
+    pub(crate) async fn run<T:Send+'static>(
+        &self,budget:Duration,work:impl FnOnce()->Result<T,String>+Send+'static,
+    )->Result<T,String>{
+        let started=Instant::now();
+        let permit=self.admit()?;
+        let worker=tauri::async_runtime::spawn_blocking(move||{
+            let _permit=permit;
+            if started.elapsed()>=budget{return Err("Native observation expired before execution.".into());}
+            work()
+        });
+        tokio::time::timeout(budget.saturating_sub(started.elapsed()),worker).await
+            .map_err(|_|"Native observation timed out; result is unknown.".to_owned())?
+            .map_err(|_|"Native observation worker failed.".to_owned())?
+    }
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -94,6 +120,33 @@ mod tests{
         assert!(registry.start("second".into()).is_err());
         drop(lease);
         assert!(registry.start("second".into()).is_ok());
+    }
+    #[test]fn blocking_worker_capacity_is_owned_by_actual_workers(){
+        let budget=BlockingWorkerBudget::new(4);
+        let (ready_tx,ready_rx)=std::sync::mpsc::channel();
+        let mut releases=Vec::new();let mut workers=Vec::new();
+        for _ in 0..4{
+            let permit=budget.admit().unwrap();
+            let ready=ready_tx.clone();
+            let (release_tx,release_rx)=std::sync::mpsc::channel();
+            releases.push(release_tx);
+            workers.push(std::thread::spawn(move||{
+                let _permit=permit;
+                ready.send(()).unwrap();
+                release_rx.recv().unwrap();
+            }));
+        }
+        for _ in 0..4{ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();}
+        // No waiting IPC handle owns these permits; a fifth source must fail
+        // admission even if all four logical observations have timed out.
+        for _ in 0..8{assert!(budget.admit().is_err());}
+        releases.remove(0).send(()).unwrap();
+        workers.remove(0).join().unwrap();
+        let replacement=budget.admit().unwrap();
+        assert!(budget.admit().is_err());drop(replacement);
+        for release in releases{release.send(()).unwrap();}
+        for worker in workers{worker.join().unwrap();}
+        assert_eq!(budget.slots.available_permits(),4);
     }
     #[test]fn capacity_does_not_evict_unexpired_cancel(){
         let mut early=EarlyCancellation::default();

@@ -1260,9 +1260,13 @@ fn get_platform() -> Platform {
     }
 }
 
+fn native_observation_workers()->&'static request_registry::BlockingWorkerBudget{
+    static BUDGET:std::sync::OnceLock<request_registry::BlockingWorkerBudget>=std::sync::OnceLock::new();
+    BUDGET.get_or_init(||request_registry::BlockingWorkerBudget::new(4))
+}
 #[tauri::command]
 async fn identify_installed_app_identifier(app_name:String)->Result<Option<String>,String>{
-    tauri::async_runtime::spawn_blocking(move||{
+    native_observation_workers().run(std::time::Duration::from_secs(30),move||{
         if app_name.len()>256||app_name.chars().any(char::is_control)||normalized_app_name(&app_name).is_empty(){return Err("Enter a valid repository name to identify the installed app.".into());}
         #[cfg(any(windows,target_os="macos"))]
         {return installed_inventory::suggest_by_name(&app_name);}
@@ -1270,12 +1274,12 @@ async fn identify_installed_app_identifier(app_name:String)->Result<Option<Strin
         {return direct_linux::suggest_by_name(&app_name);}
         #[allow(unreachable_code)]
         Err("Installed app identification is unavailable on this platform.".into())
-    }).await.map_err(|_|"Native identification worker failed.".to_owned())?
+    }).await
 }
 
 #[tauri::command]
 async fn identify_app_identifier_from_path(path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move||identify_app_identifier_from_path_inner(path)).await.map_err(|_|"Native identification worker failed.".to_owned())?
+    native_observation_workers().run(std::time::Duration::from_secs(30),move||identify_app_identifier_from_path_inner(path)).await
 }
 fn identify_app_identifier_from_path_inner(path:String)->Result<String,String>{
     let path = std::path::Path::new(&path);
@@ -1323,14 +1327,14 @@ fn identify_linux_app_identifier_from_path(path:&Path)->Result<String,String>{di
 
 #[tauri::command]
 async fn get_installed_app_version(identifier: String, expected_scope: Option<String>, expected_manager: Option<String>) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move||{
+    native_observation_workers().run(std::time::Duration::from_secs(30),move||{
         if let Some(manager)=expected_manager.as_deref(){
             if manager!="dnf"||expected_scope.as_deref()!=Some("system"){return Err("Unsupported scoped RPM migration request.".into());}
             #[cfg(target_os="linux")] {return direct_linux::rpm_migration_version(&identifier);}
             #[cfg(not(target_os="linux"))] {return Err("RPM migration is unavailable on this operating system.".into());}
         }
         get_installed_app_version_inner(identifier,expected_scope)
-    }).await.map_err(|_|"Native version worker failed.".to_owned())?
+    }).await
 }
 fn get_installed_app_version_inner(identifier:String,expected_scope:Option<String>)->Result<Option<String>,String>{
     validate_identifier(&identifier)?;
