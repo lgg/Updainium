@@ -169,10 +169,29 @@ function Flush-File([string]$path) {
     $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::Read)
     try{$stream.Flush($true)}finally{$stream.Dispose()}
 }
+# Assign the current user's ownership only to freshly created transaction objects.
+# Elevated Windows tokens may otherwise default new files to the Administrators group.
+function Set-StagedCurrentOwner([string]$path,[bool]$directory) {
+    if($path -ine $stage -and !$path.StartsWith($stage+'\',[StringComparison]::OrdinalIgnoreCase)){Fail 'Owner adjustment is restricted to transaction staging.'}
+    Check-Ancestors $path
+    $null=[UpdainiumNativeMetadata]::Verify($path,$directory)
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    $before=Get-Acl -LiteralPath $path
+    if($before.GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $sid.Value){return}
+    $sections=[Security.AccessControl.AccessControlSections]::Group -bor [Security.AccessControl.AccessControlSections]::Access
+    $policy=$before.GetSecurityDescriptorSddlForm($sections)
+    $icacls=Join-Path $env:SystemRoot 'System32\icacls.exe'
+    $result=& $icacls $path /setowner ('*'+$sid.Value) /Q
+    if($LASTEXITCODE -ne 0){Fail "Cannot assign private staged ownership: $result"}
+    $after=Get-Acl -LiteralPath $path
+    if($after.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $sid.Value -or $after.GetSecurityDescriptorSddlForm($sections) -cne $policy){Fail 'Staged ownership adjustment altered access policy.'}
+}
 function Compare-UserSecurity([string]$source,[string]$target,[bool]$directory) {
     $null=[UpdainiumNativeMetadata]::Verify($source,$directory)
     $null=[UpdainiumNativeMetadata]::Verify($target,$directory)
     $before=Get-Acl -LiteralPath $source
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    if($before.GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $sid.Value){Set-StagedCurrentOwner $target $directory}
     $after=Get-Acl -LiteralPath $target
     if(!$before -or !$after -or $before.Sddl -cne $after.Sddl){Fail "User-data access metadata differs at $source. The original installation remains unchanged; review ownership and permissions before retrying."}
 }
@@ -1248,8 +1267,16 @@ try {
                 }
             }
             $originalDigest=if(Check-Item $root){Staged-TreeDigest $root $true}else{$null}
+            Initialize-ReclaimMetadata
+            $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+            $privateStage=!$old -or (Get-Acl -LiteralPath $root).GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $sid.Value
+            if($privateStage){
+                Set-StagedCurrentOwner $stage $true
+                foreach($entry in @(Safe-Entries $stage)){Set-StagedCurrentOwner $entry.FullName ([bool]$entry.PSIsContainer)}
+            }
             Preserve-Data $root $old $stage
             Write-Manifest $stage $manifest
+            if($privateStage){Set-StagedCurrentOwner (Join-Path $stage $marker) $false}
             $stagedManifest = Read-Manifest $stage
             if (!(Test-StagedManifest $stage $stagedManifest ([string]$inputData.operation))) { Fail "Staged portable package does not match its manifest." }
             foreach($file in @(Safe-Tree $stage)){Flush-File $file.FullName}
