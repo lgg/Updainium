@@ -79,7 +79,14 @@ function Task-Row($task,$reviewed) {
   if($reviewed -and $eligible){
     $xml=Export-ScheduledTask -TaskPath $task.TaskPath -TaskName $task.TaskName
     $sha=[Security.Cryptography.SHA256]::Create()
-    try{$row.revision=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$xml))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+    try{
+      $row.revision=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$xml))).Replace('-','').ToLowerInvariant()
+      $definition=[xml]$xml
+      $enabledNodes=@($definition.SelectNodes("/*[local-name()='Task']/*[local-name()='Settings']/*[local-name()='Enabled']"))
+      if($enabledNodes.Count -gt 1){throw 'Ambiguous task enabled setting.'}
+      foreach($node in $enabledNodes){[void]$node.ParentNode.RemoveChild($node)}
+      $row.definition=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($definition.OuterXml))).Replace('-','').ToLowerInvariant()
+    }finally{$sha.Dispose()}
   }
   return $row
 }
@@ -115,8 +122,10 @@ if($null -ne $d.revision){
   }
   $task=Exact-Task $d
   if([bool]$task.Settings.Enabled -ne [bool]$d.enabled){throw 'Task configuration could not be verified.'}
-}
-Task-Row $task $true
+  $after=Task-Row $task $true
+  if($after.definition -cne $before.definition -or $after.configured -cne $(if($d.enabled){'enabled'}else{'disabled'})){throw 'Task definition changed; reconciliation required.'}
+  $after
+}else{$before}
 "#);
     if let Some((revision,enabled))=change{
         let reviewed=review_task(ctx,id)?;

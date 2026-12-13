@@ -113,7 +113,7 @@ fn loaded_definition_current(value:&str)->bool{value=="no"}
 #[cfg(test)]
 #[test]
 fn runtime_requires_current_loaded_definition(){assert!(loaded_definition_current("no"));for value in ["yes","","unknown"]{assert!(!loaded_definition_current(value));}}
-pub fn review(ctx:&Context<'_>,id:&str)->Result<Entry,String>{
+fn review_definition(ctx:&Context<'_>,id:&str)->Result<(Entry,String),String>{
     if !cfg!(target_os="linux")||!unit_name(id){return Err("Only ordinary non-template user services can be reviewed.".into());}
     let exe=systemctl()?;
     let raw=ctx.command(exe,&["--user","show","--no-pager","--property=Id,Names,LoadState,UnitFileState,FragmentPath,DropInPaths,ActiveState,TriggeredBy,RequiredBy,PartOf,BoundBy,ConsistsOf,NeedDaemonReload","--",id])?;
@@ -138,17 +138,19 @@ pub fn review(ctx:&Context<'_>,id:&str)->Result<Entry,String>{
     if loaded_definition_current(v("NeedDaemonReload"))&&simple_runtime_unit(&text){row.runtime_actions=runtime_actions(&row.runtime);}
     if !loaded_definition_current(v("NeedDaemonReload")){row.limitation=Some("The systemd manager needs a daemon reload. Reload through native systemd controls and review again before runtime actions.".into());}
     row.revision=Some(format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,configured,v("FragmentPath"),&target,&text,v("NeedDaemonReload"))).map_err(|_|"Cannot encode unit evidence.")?)));
-    Ok(row)
+    let definition=format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,v("FragmentPath"),&target,&text)).map_err(|_|"Cannot encode unit definition.")?));
+    Ok((row,definition))
 }
+pub fn review(ctx:&Context<'_>,id:&str)->Result<Entry,String>{review_definition(ctx,id).map(|(row,_)|row)}
 pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry,String>{
-    let before=review(ctx,id)?;
+    let (before,definition)=review_definition(ctx,id)?;
     if before.revision.as_deref()!=Some(revision){return Err("User unit changed; review again.".into());}
     let expected=if enabled{"enabled"}else{"disabled"};
     if before.configured==expected{return Ok(before);}
     ctx.mutation_boundary()?;
     ctx.command(systemctl()?,&["--user",if enabled{"enable"}else{"disable"},"--no-reload","--",id]).map_err(|_|"Native enablement command did not complete; refresh before retrying.")?;
-    let after=review(ctx,id).map_err(|_|"Native operation requires reconciliation; refresh before retrying.")?;
-    if after.configured!=expected{return Err("Native service configuration was not confirmed.".into());}
+    let (after,after_definition)=review_definition(ctx,id).map_err(|_|"Native operation requires reconciliation; refresh before retrying.")?;
+    if after.configured!=expected||after_definition!=definition{return Err("Native service configuration or unchanged unit definition was not confirmed; reconciliation required.".into());}
     Ok(after)
 }
 pub fn runtime_action(ctx:&Context<'_>,id:&str,revision:&str,expected_runtime:&str,action:&str)->Result<Entry,String>{

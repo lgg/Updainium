@@ -158,10 +158,10 @@ pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry
     let root=writable_user_root(false)?;
     let path=root.join(id);
     if matches!(fs::symlink_metadata(&path),Err(e) if e.kind()==std::io::ErrorKind::NotFound){
-        if enabled{return Err("No disabled user override exists.".into());}
         let original=system_original(id)?.ok_or("System startup entry disappeared.")?;
         let before=row(id,&original,false)?;
         if !before.can_toggle||before.revision.as_deref()!=Some(revision){return Err("System startup entry changed; review again.".into());}
+        if enabled{return Ok(before);}
         let generated=system_override(&original)?;
         let root=writable_user_root(true)?;
         let temp=root.join(format!(".updainium-startup-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos()));
@@ -176,6 +176,7 @@ pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry
             ctx.mutation_boundary()?;
             fs::hard_link(&temp,&path).map_err(|e|e.to_string())?;
             fs::remove_file(&temp).map_err(|e|e.to_string())?;
+            fs::File::open(&root).and_then(|dir|dir.sync_all()).map_err(|_|"Startup directory change requires reconciliation; sync failed.")?;
             let actual=read(&path)?;
             if actual!=generated||!user_owned(&path){return Err("Override creation requires reconciliation.".into());}
             row(id,&actual,true)
@@ -183,17 +184,21 @@ pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry
     }
     let old=read(&path)?;
     if fields(&old)?.contains_key(OVERRIDE_KEY){
-        if !enabled||digest(&old)!=revision||!user_owned(&path)||!override_matches(id,&old)?{return Err("Override or system entry changed; review again.".into());}
+        if digest(&old)!=revision||!user_owned(&path)||!override_matches(id,&old)?{return Err("Override or system entry changed; review again.".into());}
+        if !enabled{return row(id,&old,true);}
         ctx.check()?;
         if read(&path)?!=old||!user_owned(&path)||!override_matches(id,&old)?{return Err("Override changed before restoration.".into());}
         ctx.mutation_boundary()?;
         fs::remove_file(&path).map_err(|e|e.to_string())?;
+        fs::File::open(&root).and_then(|dir|dir.sync_all()).map_err(|_|"Startup directory change requires reconciliation; sync failed.")?;
         let original=system_original(id)?.ok_or("System entry disappeared after restoration; refresh.")?;
         let observed=row(id,&original,false)?;
         if observed.configured!="enabled"{return Err("System entry restoration requires reconciliation.".into());}
         return Ok(observed);
     }
-    if digest(&old)!=revision||!user_owned(&path)||!row(id,&old,true)?.can_toggle{return Err("Startup entry changed; refresh and review again.".into());}
+    let before=row(id,&old,true)?;
+    if digest(&old)!=revision||!user_owned(&path)||!before.can_toggle{return Err("Startup entry changed; refresh and review again.".into());}
+    if before.configured==if enabled{"enabled"}else{"disabled"}{return Ok(before);}
     let updated=rewrite(&old,enabled)?;
     ctx.check()?;
     let temp=root.join(format!(".updainium-startup-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos()));
@@ -208,6 +213,7 @@ pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry
         ctx.check()?;if !user_owned(&path)||digest(&read(&path)?)!=revision{return Err("Startup entry changed during preparation.".into());}
         ctx.mutation_boundary()?;
         fs::rename(&temp,&path).map_err(|_|"Could not replace startup entry.")?;
+        fs::File::open(&root).and_then(|dir|dir.sync_all()).map_err(|_|"Startup directory change requires reconciliation; sync failed.")?;
         let observed=read(&path)?;let e=row(id,&observed,true)?;
         if observed!=updated||e.configured!=if enabled{"enabled"}else{"disabled"}{return Err("Startup write requires reconciliation.".into());}
         Ok(e)
