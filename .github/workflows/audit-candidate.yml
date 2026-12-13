@@ -255,7 +255,7 @@ jobs:
           name: ${{ steps.stage.outputs.artifact_name }}
           path: ${{ env.RAW_DIR }}
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 90
 
   package:
     name: Package and retain verified portable ZIP
@@ -307,7 +307,7 @@ jobs:
           name: ${{ steps.seal.outputs.artifact_name }}
           path: ${{ env.PACKAGE_DIR }}
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 90
 
   integration:
     name: Integration (${{ matrix.suite }})

@@ -186,3 +186,5 @@ CI accounting: GitHub automatically registered failed workflow record [490639500
 ## CI reuse policy correction
 
 User required no duplicate application verification after metadata, branch or merge changes. Replaced duplicate full release workflow with promotion-only download and publication of the earlier green audit ZIP, using actual input digest and original run proof. Added preflight reuse guard in audit workflow and content-equivalent merge/master check. The currently running audit 49065108529 is not restarted or replaced. No release request, CI request, merge or publication was issued by this change. Focused infrastructure tests added; full hosted pipeline not executed on this edit.
+
+- Verified against actual GitHub tree listings: 934 application input files had identical mode/blob/path between audit run 49065108529 head 6177914 and promotion commit 760fa7b, and the five heavy audit job definitions were equivalent. Added package-attempt selection (only reuse the ZIP tested by all four integration suites), guard against equivalent incomplete prior run and 90-day artifact retention. No new CI request or publication.
