@@ -314,6 +314,23 @@ fn release_page_more(page:&Page,size:usize)->Result<bool,String>{
     if count>size{return Err("Provider exceeded the requested release page size.".into());}
     Ok(page.has_next.unwrap_or(count==size))
 }
+fn merge_release_pages(page:&mut Page,part:Page,size:usize,bytes:&mut usize)->Result<bool,String>{
+    let more=release_page_more(&part,size)?;
+    *bytes=bytes.saturating_add(serde_json::to_vec(&part.payload).map_err(|_|"Invalid release list.")?.len());
+    if *bytes>8*1024*1024{return Err("Release search exceeded its bounded byte budget; results are incomplete.".into());}
+    let rows=page.payload.as_array_mut().ok_or("Invalid release list.")?;
+    let next=part.payload.as_array().ok_or("Invalid release list.")?;
+    if rows.len().saturating_add(next.len())>500{return Err("Release search exceeded its bounded row budget.".into());}
+    let mut tags=std::collections::HashSet::new();
+    if rows.iter().chain(next.iter()).filter_map(|row|row["tag_name"].as_str()).any(|tag|!tags.insert(tag)){
+        return Err("Duplicate release tag across provider pages; refresh for an unambiguous observation.".into());
+    }
+    rows.extend(next.iter().cloned());
+    page.fetched_at=page.fetched_at.min(part.fetched_at);
+    page.cached&=part.cached;
+    page.has_next=Some(more);
+    Ok(more)
+}
 async fn fetch_page_inner(cache:&PageCache,tokens:&ApiTokenState,urls:Vec<String>,mode:Mode,private_access:Option<PrivateAccess>,complete_list:bool)->Result<Page,String>{
     if urls.is_empty() || urls.len() > 5 { return Err("Invalid provider endpoint list.".into()); }
     let urls = urls.iter().map(|value| validated_url(value)).collect::<Result<Vec<_>,_>>()?;
@@ -366,8 +383,7 @@ async fn fetch_page_inner(cache:&PageCache,tokens:&ApiTokenState,urls:Vec<String
                 let mut more=release_page_more(&page,size)?;
                 if !more{page.has_next=Some(false);return Ok(page);}
                 let mut bytes=serde_json::to_vec(&page.payload).map_err(|_|"Invalid release list.")?.len();
-                let mut rows=std::mem::take(page.payload.as_array_mut().ok_or("Invalid release list.")?);
-                let mut all_cached=page.cached;
+
                 for number in 2..=5{
                     let next=release_page_url(&url,number);
                     if let (Some(scope),Some(credential))=(&private_scope,&private_credential){
@@ -380,16 +396,10 @@ async fn fetch_page_inner(cache:&PageCache,tokens:&ApiTokenState,urls:Vec<String
                         if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
                         scope.prepare_release_payload(&mut part.payload);
                     }
-                    more=release_page_more(&part,size)?;
-                    bytes=bytes.saturating_add(serde_json::to_vec(&part.payload).map_err(|_|"Invalid release list.")?.len());
-                    if bytes>8*1024*1024{return Err("Release search exceeded its bounded byte budget; results are incomplete.".into());}
-                    let next_rows=std::mem::take(part.payload.as_array_mut().ok_or("Invalid release list.")?);
-                    if rows.len().saturating_add(next_rows.len())>500{return Err("Release search exceeded its bounded row budget.".into());}
-                    rows.extend(next_rows);all_cached&=part.cached;
-                    page.fetched_at=page.fetched_at.min(part.fetched_at);
+                    more=merge_release_pages(&mut page,part,size,&mut bytes)?;
                     if !more{break;}
                 }
-                page.payload=Value::Array(rows);page.has_next=Some(more);page.cached=all_cached;
+                page.has_next=Some(more);
                 return Ok(page);
             },
             Err(Failure::NotFound) => continue,
@@ -792,6 +802,18 @@ mod tests {
         assert_eq!(next.query(),Some("per_page=100&page=2"));
         assert!(release_page_size(&next).is_err());
         assert!(release_page_size(&Url::parse("https://git.example/releases?limit=999").unwrap()).is_err());
+    }
+    #[test]fn merged_pages_preserve_exact_tags_and_oldest_observation(){
+        let mut first=Page{payload:serde_json::json!([{"tag_name":"v3","assets":[]}]),has_next:Some(true),fetched_at:200,cached:true};
+        let second=Page{payload:serde_json::json!([{"tag_name":"v2","assets":[{"name":"app.zip"}]}]),has_next:Some(false),fetched_at:100,cached:false};
+        let mut bytes=100;
+        assert!(!merge_release_pages(&mut first,second,20,&mut bytes).unwrap());
+        assert_eq!(first.payload.as_array().unwrap().len(),2);
+        assert_eq!(first.payload[1]["assets"][0]["name"],"app.zip");
+        assert_eq!(first.fetched_at,100);assert!(!first.cached);assert_eq!(first.has_next,Some(false));
+        let duplicate=Page{payload:serde_json::json!([{"tag_name":"v2"}]),has_next:Some(false),fetched_at:300,cached:false};
+        assert!(merge_release_pages(&mut first,duplicate,20,&mut bytes).is_err());
+        assert_eq!(first.payload.as_array().unwrap().len(),2);
     }
     #[test]fn unknown_pagination_is_not_complete_on_a_saturated_page(){
         let mut page=Page{payload:serde_json::json!(vec![0;20]),has_next:None,fetched_at:0,cached:false};
