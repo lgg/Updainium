@@ -404,3 +404,22 @@ test("backup preserves release notes language without transferring model consent
   assert.equal(rejected.settings.plugins?.releaseNotes,undefined);
  }
 });
+
+
+test("portable library labels are bounded and normalized to the exact native export contract",()=>{
+ const raw=fixture();
+ const organization={categories:["Tools","tools",...Array.from({length:105},(_,i)=>"category"+i)],
+  assignments:{"app-1":["TOOLS","Other"],missing:["Tools"]},
+  tags:{"app-1":[" padded ","bad\nlabel","😀".repeat(33),"😀".repeat(32),"Инструменты",...Array.from({length:35},(_,i)=>"tag"+i)]}};
+ const backup=createBackup({sources:raw.sources,backgroundEnabled:false,plugins:{libraryOrganization:organization}});
+ const org=backup.settings.plugins.libraryOrganization;
+ assert.equal(org.categories.length,100);
+ assert.deepEqual(org.assignments,{"app-1":["Tools"]});
+ assert.equal(org.tags["app-1"].length,30);
+ assert.ok(org.tags["app-1"].includes("padded"));
+ assert.ok(org.tags["app-1"].includes("😀".repeat(32)));
+ assert.ok(org.tags["app-1"].includes("Инструменты"));
+ assert.ok(!org.tags["app-1"].includes("😀".repeat(33)));
+ assert.ok(!org.tags["app-1"].includes("bad\nlabel"));
+ assert.deepEqual(parseBackup(JSON.stringify(backup)).settings.plugins.libraryOrganization,org);
+});
