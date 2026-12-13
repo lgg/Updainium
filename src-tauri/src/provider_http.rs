@@ -758,14 +758,16 @@ mod tests {
         let registry=MetadataRequests::default();
         let key=rate_key(&url,None,false);
         let gate=acquire_rate_budget(&key).await.unwrap();
-        let pending=registry.run(Some("cancel-fixture".into()),async{
-            fetch_one(&cache,&client,url.clone(),None,false,false).await.map_err(Failure::message)
-        });
-        tokio::pin!(pending);
-        assert!(tokio::time::timeout(Duration::from_millis(20),&mut pending).await.is_err());
-        registry.cancel("cancel-fixture").unwrap();
-        assert!(pending.await.is_err());
-        assert!(seen.try_recv().is_err());
+        {
+            let pending=registry.run(Some("cancel-fixture".into()),async{
+                fetch_one(&cache,&client,url.clone(),None,false,false).await.map_err(Failure::message)
+            });
+            tokio::pin!(pending);
+            assert!(tokio::time::timeout(Duration::from_millis(20),&mut pending).await.is_err());
+            registry.cancel("cancel-fixture").unwrap();
+            assert!(pending.await.is_err());
+            assert!(seen.try_recv().is_err());
+        }
         drop(gate);
         let page=registry.run(None,async{fetch_one(&cache,&client,url,None,false,false).await.map_err(Failure::message)}).await.unwrap();
         assert_eq!(page.payload,serde_json::json!([]));
