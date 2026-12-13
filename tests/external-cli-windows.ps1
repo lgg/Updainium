@@ -16,7 +16,7 @@ function Read-Cli([string[]]$arguments) {
 }
 try {
     # Exercise the actual extracted package before using isolated synthetic catalogs.
-    $packageRoot = Split-Path -LiteralPath $cli -Parent
+    $packageRoot = [IO.Path]::GetDirectoryName($cli)
     $packageData = Join-Path $packageRoot 'app-data'
     $marker = Join-Path $packageRoot 'updainium.portable'
     Assert (Test-Path -LiteralPath $marker -PathType Leaf) 'Extracted portable identity is missing'
