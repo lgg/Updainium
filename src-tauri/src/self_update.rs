@@ -300,6 +300,9 @@ mod windows {
     pub fn recover_startup()->Result<(),String>{
         let exe=std::env::current_exe().map_err(err)?;
         let root=exe.parent().ok_or("Missing application directory.")?;
+        recover_startup_at(root)
+    }
+    fn recover_startup_at(root:&Path)->Result<(),String>{
         let txn=root.join(TXN);
         if !txn.exists(){return Ok(());}
         checked_dir(&txn)?;
@@ -313,8 +316,20 @@ mod windows {
         let plan=load_plan(&txn)?;
         if !process_exited(&plan,0)?{return Err("A portable self-update is pending. Close the original Updainium window and tray before reopening.".into());}
         let _catalog=catalog_lease(root)?;
-        if plan.schema>=4&&!authorized(&txn,&plan)?&&hashes(root)?!=plan.old{
-            return Err("An unapproved self-update transaction changed package files. Recovery evidence was preserved.".into());
+        if plan.schema>=4&&!authorized(&txn,&plan)?{
+            if hashes(root)?!=plan.old{
+                return Err("An unapproved self-update transaction changed package files. Recovery evidence was preserved.".into());
+            }
+            // Only a genuinely absent receipt proves the helper was never
+            // authorized. Preserve a conflicting or malformed receipt for review.
+            match fs::symlink_metadata(txn.join("authorized.json")){
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
+                _=>return Err("Unapproved self-update authorization evidence is inconsistent; recovery data preserved.".into())
+            }
+            // The original package, exited parent and catalog lease are verified.
+            // Retire the entire directory without inspecting or deleting a
+            // partially copied helper; an incomplete copy must not block startup.
+            drop(guard);retire(&txn,"unapproved")?;return Ok(());
         }
         recover(root,&txn,&plan)?;
         let pending_readiness=hashes(root)?==plan.new&&confirmation(&txn,&plan)?.is_none();
@@ -498,6 +513,31 @@ mod windows {
             receipt.created=34;
             publish_evidence(&root,"authorized.json",&receipt,true).unwrap();
             assert!(authorized(&root,&plan).unwrap());
+            fs::remove_dir_all(root).unwrap();
+        }
+        #[test]
+        fn unapproved_partial_helper_is_retired_without_touching_original_package(){
+            let root=std::env::temp_dir().join(format!("updainium-unapproved-helper-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            fs::create_dir(&root).unwrap();let txn=root.join(TXN);fs::create_dir(&txn).unwrap();
+            let repo="https://github.com/lgg/Updainium";
+            for folder in [&root,&txn.join("old"),&txn.join("new")]{
+                if folder!=&root{fs::create_dir(folder).unwrap();}
+                fs::write(folder.join("updainium.portable"),repo).unwrap();
+                for name in ["updainium.exe","updainium-cli.exe"]{
+                    let bytes=if folder.ends_with("new"){b"new".as_slice()}else{b"old".as_slice()};
+                    fs::write(folder.join(name),bytes).unwrap();
+                }
+            }
+            let created=creation_time(unsafe{GetCurrentProcess()}).unwrap();
+            let plan=Plan{schema:4,repository:repo.into(),parent_pid:std::process::id(),parent_created:Some(created.saturating_add(1)),old:hashes(&root).unwrap(),new:hashes(&txn.join("new")).unwrap()};
+            fs::write(txn.join("plan.json"),serde_json::to_vec(&plan).unwrap()).unwrap();
+            fs::write(txn.join("helper.exe"),b"incomplete").unwrap();
+            fs::create_dir(root.join("app-data")).unwrap();fs::write(root.join("app-data").join("settings.json"),b"keep").unwrap();
+            recover_startup_at(&root).unwrap();
+            assert!(!txn.exists());assert_eq!(hashes(&root).unwrap(),plan.old);
+            let retired=fs::read_dir(&root).unwrap().filter_map(Result::ok).find(|e|e.file_name().to_string_lossy().starts_with(&format!("{TXN}-unapproved-"))).unwrap().path();
+            assert_eq!(fs::read(retired.join("helper.exe")).unwrap(),b"incomplete");
+            assert_eq!(fs::read(root.join("app-data").join("settings.json")).unwrap(),b"keep");
             fs::remove_dir_all(root).unwrap();
         }
         #[test]

@@ -235,18 +235,30 @@ fn recovery_file_exists(path:&Path)->Result<bool,String>{
     }
 }
 fn recover(root:&Path,store:&Path,m:&mut Manifest)->Result<(),String>{
+    recover_with_running(root,store,m,&running)
+}
+fn require_previous_stopped(store:&Path,m:&Manifest,observe:&impl Fn(&Path)->Result<bool,String>)->Result<(),String>{
+    if let Some(active)=m.current.as_deref(){
+        if observe(&package_path(store,active))?{return Err("Close the previously active AppImage before completing recovery.".into());}
+    }
+    Ok(())
+}
+fn recover_with_running(root:&Path,store:&Path,m:&mut Manifest,observe:&impl Fn(&Path)->Result<bool,String>)->Result<(),String>{
     let Some(p)=m.pending.clone()else{return Ok(());};
     let final_path=package_path(store,&p.package.digest);let stage_path=store.join("stage.partial");
     if recovery_file_exists(&final_path)?{
         if !verified(&final_path,&p.package.digest)?{return Err("Pending AppImage has changed; recovery blocked.".into());}
+        require_previous_stopped(store,m,observe)?;
         if recovery_file_exists(&stage_path)?{crate::check_regular_file(&stage_path)?;fs::remove_file(&stage_path).map_err(|e|e.to_string())?;}
     }else if recovery_file_exists(&stage_path)?&&verified(&stage_path,&p.package.digest)?{
+        require_previous_stopped(store,m,observe)?;
         fs::rename(&stage_path,&final_path).map_err(|e|e.to_string())?;
         fs::File::open(store).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
     }else{
         if recovery_file_exists(&stage_path)?{crate::check_regular_file(&stage_path)?;fs::remove_file(&stage_path).map_err(|e|e.to_string())?;}
         m.pending=None;return write_manifest(root,m);
     }
+    require_previous_stopped(store,m,observe)?;
     promote(m,p.package,p.retention);trim_budget(m,store,p.budget_gib);write_manifest(root,m)
 }
 pub(super) fn running(path:&Path)->Result<bool,String>{
@@ -470,6 +482,26 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
  assert!(review_import(&original,&cached,&digest,deadline,&||Ok(())).is_err());
  assert_eq!(fs::read(&original).unwrap()[31],0);
  fs::remove_dir_all(root).unwrap();
+}
+#[test]fn recovery_keeps_previous_selection_while_running_or_unknown(){
+ let root=std::env::temp_dir().join(format!("updainium-appimage-running-recovery-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+ fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+ let store=root.join("store");fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+ let mut bytes=[0u8;32];bytes[..4].copy_from_slice(b"\x7fELF");bytes[5]=1;bytes[8..11].copy_from_slice(b"AI\x02");
+ let (class,machine):(u8,u16)=match std::env::consts::ARCH{"x86_64"=>(2,62),"aarch64"=>(2,183),"x86"=>(1,3),"arm"=>(1,40),_=>{fs::remove_dir_all(root).unwrap();return;}};
+ bytes[4]=class;bytes[18..20].copy_from_slice(&machine.to_le_bytes());
+ let old=Package{digest:"a".repeat(64),version:"1".into()};
+ let next=Package{digest:format!("{:x}",Sha256::digest(bytes)),version:"2".into()};
+ let previous_path=package_path(&store,&old.digest);
+ let stage=store.join("stage.partial");fs::write(&stage,bytes).unwrap();
+ let mut m=Manifest{schema:1,source_url:"https://github.com/a/b".into(),directory:path_text(&root).unwrap().into(),current:Some(old.digest.clone()),packages:vec![old.clone()],retired:vec![],pending:Some(Pending{package:next.clone(),retention:1,budget_gib:1})};
+ write_manifest(&root,&m).unwrap();
+ assert!(recover_with_running(&root,&store,&mut m,&|p|{assert_eq!(p,previous_path);Ok(true)}).is_err());
+ assert!(recover_with_running(&root,&store,&mut m,&|p|{assert_eq!(p,previous_path);Err("unknown".into())}).is_err());
+ assert!(stage.exists());assert_eq!(read_manifest(&root,&m.source_url).unwrap().current,Some(old.digest.clone()));
+ recover_with_running(&root,&store,&mut m,&|p|{assert_eq!(p,previous_path);Ok(false)}).unwrap();
+ assert_eq!(m.current,Some(next.digest.clone()));assert!(m.pending.is_none());assert!(!stage.exists());
+ assert!(package_path(&store,&next.digest).exists());fs::remove_dir_all(root).unwrap();
 }
 #[test]fn rejects_unverified_package_shapes(){assert!(!header_valid(b"not an executable"));assert!(!digest_valid("../app"));assert!(digest_valid(&"a".repeat(64)));}
 }
